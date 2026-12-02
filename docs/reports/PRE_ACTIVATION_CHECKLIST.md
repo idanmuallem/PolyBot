@@ -21,7 +21,7 @@ and the updated README. The analysis that drove it is preserved below.
 
 ### A1 (analysis, historical) — the original worry was INVERTED
 Original worry: `entry_k=0.5` shrinks edges below `min_ev` -> zero trades.
-Running the numbers (scripts/trade_rate_check.py, A1_TRADE_RATE_FINDINGS.md)
+Running the numbers (scripts/trade_rate_check.py, docs/reports/A1_TRADE_RATE_FINDINGS.md)
 showed the OPPOSITE: `logit_shrink` pulls the brain toward 0.5, which on
 cheap markets (price ≲0.12) lifts the 40% model component ABOVE the price and
 manufactures a tradable YES edge even when the brain AGREES with the market
@@ -102,7 +102,7 @@ OOM kills on t3.micro), 1 GB swapfile present, ECR lifecycle (keep-5) intact.
 ### C1. Set a concrete review trigger for entry_k
 Leave `entry_k=0.5` for this run by design. Define the trigger to revisit it,
 e.g. "after N resolved trades, re-run the divergence-vs-correctness split from
-PHASE3_VALIDATION.md on forward data." Without a trigger it just sits at the
+docs/reports/PHASE3_VALIDATION.md on forward data." Without a trigger it just sits at the
 placeholder indefinitely.
 
 ### E. Flat-stake SIZING_MODE via check_and_cap_bet (with the clamp)
@@ -112,7 +112,7 @@ Thematically aligned with the redesign (distrust an unvalidated edge ->
 don't let it drive bet size). **If wired in, `check_and_cap_bet` MUST also
 clamp to `max_bet_size_usd`** — it currently skips that ceiling, so
 `bankroll * fraction` could exceed the intended per-bet cap, bounded only by
-the daily budget. See DEAD_CODE_REVIEW.md.
+the daily budget. See docs/reports/DEAD_CODE_REVIEW.md.
 
 ### E2. Triage the other tested-but-uncalled functions
 `get_total_value`, `clear_cache`, `render_correlation_matrix` — cosmetic,

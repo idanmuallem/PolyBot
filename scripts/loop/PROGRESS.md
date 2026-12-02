@@ -33,7 +33,7 @@ itself is unchanged and still used there.
 ### entry_k default: 0.5 — a documented neutral placeholder, NOT a fitted calibration
 
 Phase 1 (`scripts/backtest_crypto_brain.py`, `scripts/phase1_analysis.py`,
-`PHASE1_FINDINGS.md` — 56 resolved BTC/ETH markets, 164 snapshots) tested
+`docs/reports/PHASE1_FINDINGS.md` — 56 resolved BTC/ETH markets, 164 snapshots) tested
 whether the brain's divergence from the market predicts which one is closer
 to the real outcome:
 - Divergence **magnitude** does not predict correctness (r=-0.103, p=0.189
