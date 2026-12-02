@@ -30,9 +30,9 @@ vulture flags these as unused; they are not:
   dashboard. The tool can't trace the cross-process read.
 - `row_factory` assignments (`ui/data_manager.py`): real side-effecting sqlite
   config, not a dead attribute.
-- `EconomyHunter`, `WeatherHunter` (and their `get_anchor_value`): dormant
-  strategy classes — only the crypto strategy is active right now, but these
-  are intentional, registered hunters, not dead code.
+- `EconomyHunter` (and its `get_anchor_value`): dormant
+  strategy class — only the crypto strategy is active right now, but it
+  is an intentional minimal example hunter, not dead code.
 - `BaseApiClient.get_latest_value(self, *args, **kwargs)`: `*args` flagged as
   unused; it's an `@abstractmethod` interface signature.
 
@@ -60,7 +60,7 @@ in and aren't. I did not touch them. Triage each:
   If wired in — e.g. as a `SIZING_MODE=kelly|flat` A/B switch mirroring
   `PRICING_MODE` — it MUST also clamp to `max_bet_size_usd`, which it
   currently omits; otherwise `bankroll * fraction` can exceed the per-bet
-  ceiling, bounded only by the daily budget. See PRE_ACTIVATION_CHECKLIST.md
+  ceiling, bounded only by the daily budget. See docs/reports/PRE_ACTIVATION_CHECKLIST.md
   item E.
 - `trading/paper_adapter.py::get_total_value` (2 tests, 0 callers)
 - `hunters/clients/ccxt_client.py::clear_cache` (3 tests, 0 callers)

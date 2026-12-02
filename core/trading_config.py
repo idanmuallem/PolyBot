@@ -26,12 +26,12 @@ DEFAULT_DAILY_LIMIT_USD = 15.0
 # This is the third entry-side design. It replaced (1) the old WANG_LAMBDA
 # probit shift (crossover bug) and (2) a shrink-toward-0.5 step + separate
 # model_weight blend, which manufactured a spurious YES edge on cheap markets
-# even on brain/market agreement (see A1_TRADE_RATE_FINDINGS.md). entry_k
+# even on brain/market agreement (see docs/reports/A1_TRADE_RATE_FINDINGS.md). entry_k
 # now subsumes the old model_weight.
 #
 # Default (0.4) is a CONSERVATIVE, MARKET-LEANING starting value, not a fitted
-# calibration. Two independent analyses (PHASE1_FINDINGS.md: r=-0.103,
-# p=0.189; A1_TRADE_RATE_FINDINGS.md) found the brain's divergence from the
+# calibration. Two independent analyses (docs/reports/PHASE1_FINDINGS.md: r=-0.103,
+# p=0.189; docs/reports/A1_TRADE_RATE_FINDINGS.md) found the brain's divergence from the
 # market carries no usable signal yet in the traded range - the market is at
 # least as well calibrated as the brain - so the model should only lightly
 # influence price (defer mostly to market) until forward dry-run data, via
@@ -135,8 +135,7 @@ class TradingConfig:
     signature_type: int = 2
 
     # Third-party data source keys — hunters receive these via constructor
-    # injection (see hunters/weather.py, hunters/economy.py), never os.getenv().
-    openweather_api_key: str = ""
+    # injection (see hunters/economy.py), never os.getenv().
     fred_api_key: str = ""
 
     # Wang Transform pricing (see brains/pricing_engine.py). "legacy" bypasses
@@ -264,7 +263,6 @@ class TradingConfig:
             private_key=_env_first("POLYMARKET_PRIVATE_KEY", "POLYGON_PRIVATE_KEY"),
             proxy_address=_env_first("POLYMARKET_PROXY_ADDRESS", "POLY_ADDRESS"),
             signature_type=int(os.getenv("SIGNATURE_TYPE", "2")),
-            openweather_api_key=_env_first("OPENWEATHER_API_KEY"),
             fred_api_key=_env_first("FRED_API_KEY"),
             pricing_mode=_env_first("PRICING_MODE", default="wang"),
             wang_base_lambda=float(os.getenv("WANG_BASE_LAMBDA", "0.183")),

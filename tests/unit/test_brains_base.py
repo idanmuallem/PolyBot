@@ -137,7 +137,7 @@ def test_agreement_yields_no_edge():
     # THE KEY REGRESSION TEST for the market-anchored redesign: when the brain
     # agrees with the market, post_prob == market and there is NO edge, at any
     # entry_k. The prior shrink-toward-0.5 design manufactured a spurious YES
-    # edge here on cheap markets (see A1_TRADE_RATE_FINDINGS.md).
+    # edge here on cheap markets (see docs/reports/A1_TRADE_RATE_FINDINGS.md).
     brain = HybridCryptoBrain()
     market = _make_market(price=0.10)
     for k in (0.0, 0.3, 0.5, 0.8, 1.0):

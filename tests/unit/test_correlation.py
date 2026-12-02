@@ -35,12 +35,12 @@ def test_unrelated_crypto_asset_falls_back_to_default():
 
 def test_different_category_is_uncorrelated():
     tracker = _tracker()
-    assert tracker.pairwise_correlation("Crypto::BTCUSDT", "Weather::Miami") == 0.0
+    assert tracker.pairwise_correlation("Crypto::BTCUSDT", "Economy::FedRate") == 0.0
 
 
 def test_same_non_crypto_category_uses_moderate_default():
     tracker = _tracker()
-    assert tracker.pairwise_correlation("Weather::Miami", "Weather::NYC") == pytest.approx(0.30)
+    assert tracker.pairwise_correlation("Economy::FedRate", "Economy::CPI") == pytest.approx(0.30)
 
 
 def test_empty_asset_type_is_uncorrelated():
@@ -59,7 +59,7 @@ def test_exposure_zero_with_empty_book():
 def test_exposure_averages_across_open_book():
     tracker = _tracker()
     exposure = tracker.exposure_for_new_position(
-        "Crypto::BTCUSDT", ["Crypto::BTCUSDT", "Weather::Miami"]
+        "Crypto::BTCUSDT", ["Crypto::BTCUSDT", "Economy::FedRate"]
     )
     # avg(1.0, 0.0) == 0.5
     assert exposure == pytest.approx(0.5)
@@ -84,9 +84,9 @@ def test_correlation_matrix_includes_diagonal():
 
 def test_correlation_matrix_is_symmetric():
     tracker = _tracker()
-    matrix = tracker.correlation_matrix(["Crypto::BTCUSDT", "Crypto::ETHUSDT", "Weather::Miami"])
-    for a in ("Crypto::BTCUSDT", "Crypto::ETHUSDT", "Weather::Miami"):
-        for b in ("Crypto::BTCUSDT", "Crypto::ETHUSDT", "Weather::Miami"):
+    matrix = tracker.correlation_matrix(["Crypto::BTCUSDT", "Crypto::ETHUSDT", "Economy::FedRate"])
+    for a in ("Crypto::BTCUSDT", "Crypto::ETHUSDT", "Economy::FedRate"):
+        for b in ("Crypto::BTCUSDT", "Crypto::ETHUSDT", "Economy::FedRate"):
             assert matrix[(a, b)] == pytest.approx(matrix[(b, a)])
 
 

@@ -433,13 +433,13 @@ def test_get_book_asset_types_resolves_via_ledger(ledger):
     pos_a = _pos(token_id="tokA", price=0.5)
     pos_b = _pos(token_id="tokB", price=0.5)
     _enter(ledger, "tokA", asset_type="Crypto::BTCUSDT")
-    _enter(ledger, "tokB", asset_type="Weather::Miami")
+    _enter(ledger, "tokB", asset_type="Economy::FedRate")
     executor.get_open_positions.return_value = [pos_a, pos_b]
 
     pm.refresh_positions()
     asset_types = pm.get_book_asset_types()
 
-    assert set(asset_types) == {"Crypto::BTCUSDT", "Weather::Miami"}
+    assert set(asset_types) == {"Crypto::BTCUSDT", "Economy::FedRate"}
 
 
 def test_correlation_exposure_for_averages_against_book(ledger):
@@ -452,7 +452,7 @@ def test_correlation_exposure_for_averages_against_book(ledger):
     # Same market already open -> exposure to another BTC candidate is 1.0.
     assert pm.correlation_exposure_for("Crypto::BTCUSDT") == 1.0
     # Unrelated category -> 0.0.
-    assert pm.correlation_exposure_for("Weather::Miami") == 0.0
+    assert pm.correlation_exposure_for("Economy::FedRate") == 0.0
 
 
 def test_correlation_exposure_zero_with_no_open_positions():

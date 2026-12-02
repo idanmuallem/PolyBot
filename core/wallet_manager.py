@@ -8,7 +8,7 @@ container — this is the one place that builds and wires what it holds.
 from typing import Optional, Tuple
 
 from core.wallet_context import WalletContext
-from polymarket import PolymarketScannerHunter
+from hunters.scanner import PolymarketScannerHunter
 from trading.clob_venue import ClobUnavailable, ClobVenue
 from trading.executor import TradeExecutor
 from trading.ledger import Ledger

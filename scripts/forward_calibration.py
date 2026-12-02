@@ -159,7 +159,7 @@ def analyze(joined):
     if n_yes < 5 or (n - n_yes) < 5:
         print("NOTE: outcome mix is lopsided (need both YES and NO "
               "resolutions) - divergence-direction results are unreliable "
-              "until both sides accumulate, same confound as PHASE1_FINDINGS.md.")
+              "until both sides accumulate, same confound as docs/reports/PHASE1_FINDINGS.md.")
 
 
 def main():

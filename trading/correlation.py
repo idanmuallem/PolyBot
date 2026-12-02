@@ -21,8 +21,8 @@ _CRYPTO_CORRELATION = {
     frozenset({"BTC", "SOL"}): 0.75,
     frozenset({"ETH", "SOL"}): 0.80,
 }
-_SAME_CATEGORY_DEFAULT = 0.30  # e.g. two different Weather markets
-_CROSS_CATEGORY_DEFAULT = 0.0  # e.g. a Crypto market vs a Weather market
+_SAME_CATEGORY_DEFAULT = 0.30  # e.g. two different Economy markets
+_CROSS_CATEGORY_DEFAULT = 0.0  # e.g. a Crypto market vs an Economy market
 
 
 class CorrelationTracker:

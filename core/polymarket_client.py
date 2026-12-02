@@ -1,13 +1,13 @@
 """PolymarketClient: thin HTTP wrapper for Gamma API event search and CLOB
 balance fetching.
 
-Split out of polymarket.py (see git history) because that module also pulls
+Split out of hunters/scanner.py (formerly polymarket.py) (see git history) because that module also pulls
 in PolymarketScannerHunter's dependencies — hunters.crypto (ccxt, ~41MB RSS)
 and brains.base -> brains.pricing_engine (scipy, ~58.6MB RSS) — at module
 scope. PolymarketClient itself has no dependency on either; it only needs
 curl_cffi and py_clob_client. Any caller that just wants the HTTP/balance
 client (e.g. ui/dashboard.py's live-balance fetch) should import it from
-here instead of from polymarket.py, so it doesn't pay for the hunting/pricing
+here instead of from hunters/scanner.py, so it doesn't pay for the hunting/pricing
 import chain it never uses.
 """
 

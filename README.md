@@ -32,12 +32,12 @@ A fully automated trading bot that hunts [Polymarket](https://polymarket.com) pr
 
 ## Overview
 
-PolyBot scans Polymarket's prediction markets for mispriced contracts using real-world reference data (crypto spot prices, weather forecasts, macroeconomic indicators). When it finds a market where the on-chain price diverges from its fair-value estimate by more than the configured EV threshold, it enters a position — subject to daily budget limits, bankroll controls, and take-profit/stop-loss guards.
+PolyBot scans Polymarket's prediction markets for mispriced contracts using real-world reference data (crypto spot prices today; macroeconomic indicators as a minimal second topic). When it finds a market where the on-chain price diverges from its fair-value estimate by more than the configured EV threshold, it enters a position — subject to daily budget limits, bankroll controls, and take-profit/stop-loss guards.
 
 **Key capabilities:**
 
-- Market discovery across crypto, weather, and macro asset classes
-- Domain-specific fair-value models (Black-Scholes for crypto, normal-distribution for weather/economy)
+- Market discovery for crypto, with a minimal macro (economy) topic showing how to add more
+- Domain-specific fair-value models (Black-Scholes / first-passage for crypto, normal-distribution for economy)
 - Kelly-criterion-based position sizing with hard budget caps
 - Dry-run (virtual balance) and live-trading modes via a single `TRADING_MODE` switch
 - Real-time dashboard with equity curve, open positions, and EV distribution
@@ -126,7 +126,7 @@ flowchart TD
 | Pattern | Where |
 |---|---|
 | Template Method | `BaseBrain.evaluate()` orchestrates; subclasses override `_calculate_probability()` |
-| Strategy | `BaseHunter` interface; `CryptoHunter` is the only hunter wired into the default `PolymarketScannerHunter` — `WeatherHunter`/`EconomyHunter` implement the same interface but aren't instantiated anywhere in production yet (see below). Also `trading/strategies/Strategy` for model-free arbitrage (`EventSumStrategy`) |
+| Strategy | `BaseHunter` interface; `CryptoHunter` is the only hunter wired into the default `PolymarketScannerHunter` — `EconomyHunter` implements the same interface as a minimal example but isn't instantiated anywhere in production (see "Adding a topic" below). Also `trading/strategies/Strategy` for model-free arbitrage (`EventSumStrategy`) |
 | Constructor DI | `WalletContext` bundles a wallet's config/state/db_path; most components take their dependencies through `__init__` rather than reading globals |
 | Sequential Pipeline | Hunt → Evaluate (Brain + PricingEngine) → Risk-check → Execute in `SequentialTradingPipeline` |
 | Factory | `get_brain_for_asset_type()` returns the right pricing model by asset class |
@@ -143,7 +143,6 @@ PolyBot/
 ├── brains/                     # Fair-value pricing models
 │   ├── base.py                 # BaseBrain: entry-side Wang Transform → blend, EV, Kelly sizing
 │   ├── crypto.py               # HybridCryptoBrain: Black-Scholes → raw probability
-│   ├── weather.py              # WeatherBrain: normal distribution on temperature
 │   ├── economy.py              # EconomyBrain: normal distribution on macro indicators
 │   └── pricing_engine.py       # PricingEngine: hierarchical Wang Transform (exit-side decay check only)
 │
@@ -153,12 +152,11 @@ PolyBot/
 │   ├── bridge.py               # DataBridge: per-wallet live state (dashboard <-> engine)
 │   ├── wallet_context.py       # WalletContext: bundles a wallet's config + bridge + db_path
 │   ├── wallet_manager.py       # build_wallet_runtime(): wires one WalletContext's components (used by run_engine.py)
-│   └── polymarket_client.py    # PolymarketClient: Gamma API + CLOB balance fetch (split out of polymarket.py so the dashboard doesn't import ccxt/scipy)
+│   └── polymarket_client.py    # PolymarketClient: Gamma API + CLOB balance fetch (split out of hunters/scanner.py so the dashboard doesn't import ccxt/scipy)
 │
 ├── hunters/                    # Market discovery and reference-data fetching
 │   ├── base.py                 # BaseHunter interface + Polymarket pagination logic
 │   ├── crypto.py               # CryptoHunter (CCXT anchor prices)
-│   ├── weather.py              # WeatherHunter (OpenWeather API)
 │   ├── economy.py              # EconomyHunter (FRED API)
 │   ├── parsers.py              # Strike extraction utilities
 │   └── clients/                # API clients (CCXT, FRED)
@@ -200,7 +198,6 @@ PolyBot/
 │       ├── deploy.yml          # Build → ECR push → EC2 deploy on push to main
 │       └── claude.yml          # Claude Code bot for PR/issue automation
 │
-├── polymarket.py               # PolymarketScannerHunter (discovery + pricing coordinator)
 └── pytest.ini
 ```
 
@@ -215,8 +212,13 @@ Each hunter queries the Polymarket Gamma API for open markets matching its asset
 | Hunter | Markets | Anchor Source | Active by default? |
 |---|---|---|---|
 | `CryptoHunter` | BTC/ETH/SOL price markets | Spot price, realized vol, funding rate via CCXT (`CCXTDataClient`) | Yes — `PolymarketScannerHunter` defaults to `[CryptoHunter()]` |
-| `WeatherHunter` | Temperature prediction markets | OpenWeather API | No — implemented, but never instantiated in production; would need to be passed explicitly via `PolymarketScannerHunter(hunters=[...])` |
-| `EconomyHunter` | Fed Rate, CPI, GDP markets | FRED API | No — same as above |
+| `EconomyHunter` | Fed Rate, CPI, GDP markets | FRED API | No — a minimal example; pass it explicitly via `PolymarketScannerHunter(hunters=[...])` |
+
+**Adding a topic** takes two small classes and one registry line; `EconomyHunter` and `EconomyBrain` (about 260 lines together with `FredClient`) are the worked example:
+
+1. A hunter in `hunters/` subclassing `BasePolymarketHunter`: `get_topic_type()`, `get_anchor_value()`, `get_live_truth()`, `extract_strike()`, `get_search_aliases()`.
+2. A brain in `brains/` subclassing `BaseBrain`: implement `_calculate_probability()`; entry calibration, EV and Kelly sizing come from the base class.
+3. One branch in `get_brain_for_asset_type()` (`brains/__init__.py`), then pass the hunter via `PolymarketScannerHunter(hunters=[...])`.
 
 A separate, model-free path runs alongside the hunters: **strategies** (`trading/strategies/`) scan for arithmetic mispricings directly in market prices — no anchor value or brain involved. `EventSumStrategy` looks for multi-outcome events whose YES prices don't sum to $1.00.
 
@@ -224,8 +226,7 @@ A separate, model-free path runs alongside the hunters: **strategies** (`trading
 
 Each discovered market is passed to the matching `Brain`, which produces a **raw probability** the market resolves YES from the anchor value and a domain-specific statistical model:
 
-- **Crypto**: routes per-market on resolution type (`classify_resolution_type` in `brains/crypto.py`, parsed from the market's own resolution-criteria text). Touch-resolving markets (any 1-minute candle crossing the strike before the deadline — currently 100% of live-traded crypto markets) use a first-passage/barrier probability formula; markets of unknown or expiry-only type fall back to the original Black-Scholes terminal-probability model (correct for that case). The touch-resolution router replaced a period where Black-Scholes terminal probability was used for all TTEs, which caused severe underconfidence specifically in the 10-50% predicted range the live strategy trades — see `PHASE1_FINDINGS.md`. Uses per-asset implied volatility (BTC 50%, ETH 70%, SOL 90%).
-- **Weather**: Normal distribution around the forecast with a configurable standard deviation.
+- **Crypto**: routes per-market on resolution type (`classify_resolution_type` in `brains/crypto.py`, parsed from the market's own resolution-criteria text). Touch-resolving markets (any 1-minute candle crossing the strike before the deadline — currently 100% of live-traded crypto markets) use a first-passage/barrier probability formula; markets of unknown or expiry-only type fall back to the original Black-Scholes terminal-probability model (correct for that case). The touch-resolution router replaced a period where Black-Scholes terminal probability was used for all TTEs, which caused severe underconfidence specifically in the 10-50% predicted range the live strategy trades — see `docs/reports/PHASE1_FINDINGS.md`. Uses per-asset implied volatility (BTC 50%, ETH 70%, SOL 90%).
 - **Economy**: Normal distribution around the current macro reading with historical volatility.
 
 These raw models are often overconfident — near-certain probabilities on deep in-the-money markets that don't survive contact with the live market price. `BaseBrain.evaluate()` (`brains/base.py`) calibrates every raw probability against the market in a single step before computing EV:
@@ -233,11 +234,11 @@ These raw models are often overconfident — near-certain probabilities on deep 
 **Market-anchored trust blend** (`ENTRY_K`, default `0.4`) — interpolates between the market price and the brain's raw probability in log-odds space: `post = sigmoid(logit(market) + ENTRY_K * (logit(brain) - logit(market)))`. `ENTRY_K` is a trust dial in `[0,1]`: `0` defers fully to the market (the brain is ignored), `1` trusts the brain fully, and in between trusts that fraction of the brain's divergence from the market. When the brain agrees with the market, `post == market` — so the model only moves the price when it genuinely disagrees, and never manufactures edge from nothing.
 
 This is the third entry-side design, and each change fixed a concrete defect in the last:
-- the original **Wang Transform** (`Φ(Φ⁻¹(p) + λ)`, `WANG_LAMBDA=-0.75`) had a crossover bug that pushed the real output range *away* from 0.5 (`PHASE1_FINDINGS.md`);
-- a **shrink-toward-0.5 + separate market blend** fixed monotonicity but manufactured a spurious YES edge on cheap markets even when the brain agreed with the market — on a market priced 0.10 with the brain also at 0.10, it produced a +60% YES EV out of nothing (`A1_TRADE_RATE_FINDINGS.md`);
+- the original **Wang Transform** (`Φ(Φ⁻¹(p) + λ)`, `WANG_LAMBDA=-0.75`) had a crossover bug that pushed the real output range *away* from 0.5 (`docs/reports/PHASE1_FINDINGS.md`);
+- a **shrink-toward-0.5 + separate market blend** fixed monotonicity but manufactured a spurious YES edge on cheap markets even when the brain agreed with the market — on a market priced 0.10 with the brain also at 0.10, it produced a +60% YES EV out of nothing (`docs/reports/A1_TRADE_RATE_FINDINGS.md`);
 - the current **market-anchored** form eliminates that by anchoring on the market instead of 0.5.
 
-The default `ENTRY_K=0.4` is a **conservative, market-leaning starting value**, not a fitted one: two analyses (`PHASE1_FINDINGS.md`, `A1_TRADE_RATE_FINDINGS.md`) found the brain's divergence from the market carries no usable signal yet in the traded range, so the model should only lightly influence price until forward dry-run data (`scripts/forward_calibration.py`) earns more trust. Raise it toward 1.0 only on that evidence.
+The default `ENTRY_K=0.4` is a **conservative, market-leaning starting value**, not a fitted one: two analyses (`docs/reports/PHASE1_FINDINGS.md`, `docs/reports/A1_TRADE_RATE_FINDINGS.md`) found the brain's divergence from the market carries no usable signal yet in the traded range, so the model should only lightly influence price until forward dry-run data (`scripts/forward_calibration.py`) earns more trust. Raise it toward 1.0 only on that evidence.
 
 `ENTRY_K=1.0` reproduces the brain's raw probability exactly (`PRICING_MODE=legacy` does the same at the pipeline level, for A/B comparison). `MODEL_WEIGHT` is **deprecated** — it is subsumed by `ENTRY_K` and no longer affects pricing; `from_env()` warns if it is still set.
 
@@ -275,7 +276,7 @@ The dashboard runs the trading engine in a background thread and auto-refreshes 
 
 ## Arbitrage strategy — isolation status and gated entry points
 
-Arbitrage (`EventSumStrategy` and its execution plumbing) is **not** isolated into its own module the way `CryptoHunter`/`WeatherHunter`/`EconomyHunter` live under `hunters/` — it's split across `trading/decision_pipeline.py`, `trading/executor.py`, and `trading/paper_venue.py`, interleaved with methods those files share with the crypto/model-driven path (`execute_trade`, `sell_position`, `_strategy_max_daily_trades`, `PaperVenue`'s market-order methods). A full extraction was assessed (~800 lines of genuinely arbitrage-specific code across three classes, none of it copy-paste — each piece calls back into shared state or shared executor/paper-adapter methods) and judged moderate-to-large, not worth the risk while arbitrage is simply parked rather than being actively developed. Instead, `ENABLE_ARBITRAGE` (default `True`) was audited as the single kill switch, confirmed as follows:
+Arbitrage (`EventSumStrategy` and its execution plumbing) is **not** isolated into its own module the way `CryptoHunter`/`EconomyHunter` live under `hunters/` — it's split across `trading/decision_pipeline.py`, `trading/executor.py`, and `trading/paper_venue.py`, interleaved with methods those files share with the crypto/model-driven path (`execute_trade`, `sell_position`, `_strategy_max_daily_trades`, `PaperVenue`'s market-order methods). A full extraction was assessed (~800 lines of genuinely arbitrage-specific code across three classes, none of it copy-paste — each piece calls back into shared state or shared executor/paper-adapter methods) and judged moderate-to-large, not worth the risk while arbitrage is simply parked rather than being actively developed. Instead, `ENABLE_ARBITRAGE` (default `True`) was audited as the single kill switch, confirmed as follows:
 
 - **`EventSumStrategy(...)` is constructed in exactly one production call site** (`SequentialTradingPipeline.__init__`), and is never invoked unless scanned.
 - **`_stage_strategy_scan()` is arbitrage's only production entry point**, called from exactly one place in the main loop (`run_forever()`). `if not self.config.enable_arbitrage: return` is its first line — before the `self.strategies` check, before the scan-interval throttle, before `PolymarketClient.get_multi_outcome_events()` (the Gamma API call), before any budget/cash reservation. When the flag is `False`: zero API calls, zero `strategy.scan()` calls, zero `STRATEGY-GROUP`/`STRATEGY-LEG`/`ARBITRAGE-FILL` log lines. Confirmed live via a 20-minute post-deploy log window with the flag off: 862 log rows, 0 arbitrage-related.
@@ -298,7 +299,7 @@ Arbitrage (`EventSumStrategy` and its execution plumbing) is **not** isolated in
 
 - Python 3.11+
 - A Polymarket account with a funded proxy wallet (for live trading)
-- API keys for OpenWeather and/or FRED (for weather/macro markets)
+- A FRED API key (only if you enable the economy example)
 
 ### Local Setup
 
@@ -370,7 +371,7 @@ MAX_TTE_DAYS=180
 # logit shrink -> market blending, applied to every brain's raw
 # probability before EV is computed.
 PRICING_MODE=wang            # "wang" or "legacy" (legacy = brain's raw probability, no calibration)
-ENTRY_K=0.4                  # trust dial [0,1]; 0 = market only, 1 = brain only. Conservative default, not fitted - see A1_TRADE_RATE_FINDINGS.md
+ENTRY_K=0.4                  # trust dial [0,1]; 0 = market only, 1 = brain only. Conservative default, not fitted - see docs/reports/A1_TRADE_RATE_FINDINGS.md
 # MODEL_WEIGHT is deprecated (subsumed by ENTRY_K); remove it from your .env
 
 # Exit-side pricing (see PricingEngine in brains/pricing_engine.py, used only
@@ -382,8 +383,7 @@ WANG_MIN_EDGE=0.05
 KELLY_FRACTION=0.25           # quarter-Kelly
 MAX_DRAWDOWN_PCT=0.20         # pause new entries past this equity drawdown
 
-# External API keys (optional — enables weather/macro hunters)
-OPENWEATHER_API_KEY=...
+# External API key (optional — only for the economy example hunter)
 FRED_API_KEY=...
 ```
 
@@ -596,7 +596,7 @@ Required GitHub secrets: `AWS_ROLE_ARN`, ECR repository URL, EC2 instance ID.
 | `TRADES_DB_PATH` | `/app/trades.db` | SQLite database path (single-wallet mode). Also derives the paper trading data directory as `<parent of this path>/paper_trading` (e.g. `/app/paper_trading`) — must line up with whatever host directory is volume-mounted to that container path, or paper positions/balance/token map won't survive a redeploy |
 | `WALLET_CONFIG_PATH` | — | Path to a wallet `config.json`; if set, overrides `.env`-based config for that wallet |
 | `PRICING_MODE` | `wang` | `wang` (calibrated fair value) or `legacy` (brain's raw probability, no calibration) |
-| `ENTRY_K` | `0.4` | Entry-side trust dial (`BaseBrain.evaluate()`), `[0,1]`; `0` = defer to market, `1` = trust brain fully. Market-anchored interpolation; conservative default, not fitted — see `A1_TRADE_RATE_FINDINGS.md` |
+| `ENTRY_K` | `0.4` | Entry-side trust dial (`BaseBrain.evaluate()`), `[0,1]`; `0` = defer to market, `1` = trust brain fully. Market-anchored interpolation; conservative default, not fitted — see `docs/reports/A1_TRADE_RATE_FINDINGS.md` |
 | `MODEL_WEIGHT` | _(deprecated)_ | Subsumed by `ENTRY_K` under the market-anchored design; no longer affects pricing. `from_env()` warns if set. |
 | `WANG_BASE_LAMBDA` | `0.183` | Exit-side hierarchical Wang Transform base risk-premium (`PricingEngine`, position-decay check only) |
 | `WANG_MIN_EDGE` | `0.05` | Minimum \|Wang edge\| (probability points) for the exit-side decay check |
@@ -609,5 +609,4 @@ Required GitHub secrets: `AWS_ROLE_ARN`, ECR repository URL, EC2 instance ID.
 | `CRYPTO_MAX_DAILY_TRADES` | `50` | Daily trade-count cap for the crypto/model-driven strategy path |
 | `ARBITRAGE_ORDER_TIMEOUT_SECONDS` | `60` | Seconds to wait for each arbitrage leg's limit order to fill before cancelling the whole group |
 | `ARBITRAGE_CRYPTO_FIRST` | `True` | Scan crypto event groups before general ones, so crypto gets first claim on the arbitrage budget |
-| `OPENWEATHER_API_KEY` | — | Only takes effect if `WeatherHunter` is wired into `PolymarketScannerHunter`'s `hunters=` list — not active in the default deployment (see "Market Discovery" above) |
 | `FRED_API_KEY` | — | Only takes effect if `EconomyHunter` is wired into `PolymarketScannerHunter`'s `hunters=` list — not active in the default deployment (see "Market Discovery" above) |

@@ -11,7 +11,7 @@ from core.bridge import DataBridge
 from core.models import MarketData, Position
 from core.trading_config import TradingConfig
 from core.wallet_context import WalletContext
-from polymarket import PolymarketScannerHunter
+from hunters.scanner import PolymarketScannerHunter
 from tests.venue_harness import open_book_venue
 from trading.executor import TradeExecutor
 from trading.ledger import Ledger

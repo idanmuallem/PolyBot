@@ -1,14 +1,12 @@
-"""Domain-specific fair value brains: Crypto (Black-Scholes), Weather (normal), Economy (normal)."""
+"""Domain-specific fair value brains: Crypto (Black-Scholes), Economy (normal; the minimal extensibility example)."""
 
 from .base import BaseBrain
 from .crypto import HybridCryptoBrain
-from .weather import WeatherBrain
 from .economy import EconomyBrain
 
 __all__ = [
     "BaseBrain",
     "HybridCryptoBrain",
-    "WeatherBrain",
     "EconomyBrain",
 ]
 
@@ -17,7 +15,7 @@ def get_brain_for_asset_type(asset_type: str) -> BaseBrain:
     """Factory function to get the appropriate brain for an asset type.
 
     Args:
-        asset_type: String like "Crypto::BTCUSDT", "Weather::Miami", "Economy::FedRate"
+        asset_type: String like "Crypto::BTCUSDT", "Economy::FedRate"
 
     Returns:
         Instantiated brain object for this asset type.
@@ -29,8 +27,6 @@ def get_brain_for_asset_type(asset_type: str) -> BaseBrain:
 
     if asset_type == "crypto":
         return HybridCryptoBrain()
-    elif asset_type == "weather":
-        return WeatherBrain()
     elif asset_type == "economy":
         return EconomyBrain()
     else:

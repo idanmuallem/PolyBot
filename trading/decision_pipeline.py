@@ -67,7 +67,7 @@ class CandidateTrade:
     correlation_exposure: float = 0.0  # avg correlation with the currently open book (see trading/correlation.py)
     # Entry-snapshot inputs, logged so forward calibration (see
     # scripts/forward_calibration.py) can bucket resolved trades by moneyness
-    # and horizon the way PHASE1_FINDINGS.md did - these cannot be
+    # and horizon the way docs/reports/PHASE1_FINDINGS.md did - these cannot be
     # reconstructed after the fact, so capture them at entry time.
     spot: float = 0.0                  # underlying spot price at evaluation
     tte_days: float = 0.0              # time-to-expiry in days at evaluation

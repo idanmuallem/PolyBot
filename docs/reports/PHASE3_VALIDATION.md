@@ -88,7 +88,7 @@ moves every real snapshot toward 0.5, as designed).
   the bug talking) or bad (those NO bets mostly won) **cannot be settled on
   a 94%-NO sample** — it needs forward dry-run trades that resolve across a
   less lopsided outcome mix. This is exactly the "revisit entry_k once
-  forward data exists" note already in PROGRESS.md, now with a concrete
+  forward data exists" note already in scripts/loop/PROGRESS.md, now with a concrete
   reason: the default is less conservative than what it replaced.
 
 **Recommendation:** the mechanism is correct and safe to keep in dry-run.

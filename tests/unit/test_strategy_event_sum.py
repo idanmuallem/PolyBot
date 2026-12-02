@@ -199,7 +199,7 @@ async def test_degenerate_prices_excluded():
 @pytest.mark.asyncio
 async def test_legs_outside_price_floor_ceiling_are_not_filtered():
     # Multi-outcome events routinely have most legs priced well outside the
-    # single-market PRICE_FLOOR/PRICE_CEILING (0.30-0.85) band -- that's
+    # single-market PRICE_FLOOR/PRICE_CEILING (0.30-0.80) band -- that's
     # normal and must NOT be filtered out here.
     event = _event(markets=[
         _market("tokA", 0.02),
@@ -249,7 +249,7 @@ async def test_empty_markets_list_returns_empty():
 
 # ── condition_id / slug propagation (paper-trading Bug 2 fix) ────────────────
 # EventSumStrategy builds its own MarketData directly from the raw Gamma API
-# event payload (unlike CryptoHunter/WeatherHunter/EconomyHunter, which all
+# event payload (unlike CryptoHunter/EconomyHunter, which all
 # go through BasePolymarketHunter._scan_polymarket()) — it must independently
 # carry condition_id/slug through, or every arbitrage leg silently fails to
 # reach the paper engine (PaperVenue.buy() requires one of the two).

@@ -2,7 +2,7 @@
 
 ## Correction first
 
-In PHASE3_VALIDATION.md and the checklist I said `entry_k=0.5` is "less
+In docs/reports/PHASE3_VALIDATION.md and the checklist I said `entry_k=0.5` is "less
 bearish" than the old mechanism and worried it would SHRINK edges below
 `min_ev` and produce too FEW trades. **Running the numbers shows the
 opposite.** The real risk is the bot OVER-trading cheap-longshot YES bets.

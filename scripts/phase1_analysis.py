@@ -2,7 +2,7 @@
 which side (brain or market) is more accurate at a given snapshot?
 
 Reads data/backtest_resolved_markets.csv (produced by backtest_crypto_brain.py)
-and writes PHASE1_FINDINGS.md in the repo root.
+and writes docs/reports/PHASE1_FINDINGS.md.
 """
 
 import os
@@ -14,7 +14,7 @@ from scipy import stats
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 CSV_PATH = os.path.join(REPO_ROOT, "data", "backtest_resolved_markets.csv")
-OUT_PATH = os.path.join(REPO_ROOT, "PHASE1_FINDINGS.md")
+OUT_PATH = os.path.join(REPO_ROOT, "docs/reports/PHASE1_FINDINGS.md")
 
 # Divergences with |brain - market| below this are treated as "agreement" --
 # not a real signal, just quoting/rounding noise -- and excluded from the

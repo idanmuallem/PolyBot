@@ -8,8 +8,7 @@ licensed under the Apache License, Version 2.0
 
 Adapted from oracle3's calibrated Wang Transform (Yang, 2026), fit on 291K+
 Polymarket/Kalshi contracts. Existing brains still produce a raw probability
-(p_true) from their domain models (crypto vol, weather forecasts, economic
-releases) - they no longer compute EV directly. This engine takes that raw
+(p_true) from their domain models (crypto vol, economic releases) - they no longer compute EV directly. This engine takes that raw
 probability and Wang-adjusts it into a market-consistent fair value, then
 compares it against the live market price to compute tradeable edge.
 
@@ -38,13 +37,13 @@ Entry-side pricing history (BaseBrain.evaluate()):
      bug that pushed the real output range AWAY from 0.5;
   2. then logit_shrink() (proportional shrink toward 0.5) - fixed the
      monotonicity bug but still manufactured a spurious YES edge on cheap
-     markets even when the brain agreed with the market (A1_TRADE_RATE_FINDINGS.md);
+     markets even when the brain agreed with the market (docs/reports/A1_TRADE_RATE_FINDINGS.md);
   3. now market_anchored_shrink() - interpolates between market and brain in
      logit space, so agreement yields zero edge and entry_k is a true
      "trust the brain vs defer to market" dial.
 wang_transform() and logit_shrink() are retained only as reference/test
 implementations documenting (1) and (2); no production path calls them.
-See PHASE1_FINDINGS.md, A1_TRADE_RATE_FINDINGS.md and PROGRESS.md.
+See docs/reports/PHASE1_FINDINGS.md, docs/reports/A1_TRADE_RATE_FINDINGS.md and scripts/loop/PROGRESS.md.
 """
 import math
 
@@ -135,7 +134,7 @@ def market_anchored_shrink(p_true: float, market_price: float, k: float) -> floa
     k, so no edge is manufactured. logit_shrink pulled toward 0.5 instead,
     which on a cheap market lifted the blended value above the price and
     manufactured a spurious YES edge even on agreement (see
-    A1_TRADE_RATE_FINDINGS.md). This function is monotonic in p_true and
+    docs/reports/A1_TRADE_RATE_FINDINGS.md). This function is monotonic in p_true and
     always lands between market_price and p_true - see
     test_pricing_engine.py's property sweep.
 

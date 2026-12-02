@@ -16,7 +16,7 @@ from core.trading_config import TradingConfig
 from core.wallet_context import WalletContext
 from hunters.crypto import CryptoHunter
 from core.polymarket_client import PolymarketClient
-from polymarket import PolymarketScannerHunter
+from hunters.scanner import PolymarketScannerHunter
 from tests.venue_harness import open_book_venue
 from trading.executor import TradeExecutor
 from trading.risk_manager import PortfolioManager
