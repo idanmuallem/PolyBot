@@ -142,7 +142,7 @@ def test_price_above_ceiling_rejected():
         market=market,
         fair_value=0.90,
         ev=0.50,
-        current_poly_price=0.90,  # above PRICE_CEILING=0.85
+        current_poly_price=0.90,  # above PRICE_CEILING=0.80
         bet_amount_usd=2.0,
         side="YES",
         log_func=lambda level, *a, **kw: log_calls.append(level),

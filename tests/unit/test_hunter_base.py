@@ -160,7 +160,7 @@ def test_required_keywords_filter():
 
 
 def test_cooldown_cache_expires_after_cooldown_window():
-    from polymarket import PolymarketScannerHunter
+    from hunters.scanner import PolymarketScannerHunter
     from core.trading_config import TradingConfig
     from core.bridge import DataBridge
 
@@ -176,7 +176,7 @@ def test_cooldown_cache_expires_after_cooldown_window():
 
 
 def test_add_to_cooldown():
-    from polymarket import PolymarketScannerHunter
+    from hunters.scanner import PolymarketScannerHunter
     from core.trading_config import TradingConfig
     from core.bridge import DataBridge
 

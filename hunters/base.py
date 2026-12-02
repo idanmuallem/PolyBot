@@ -2,7 +2,7 @@
 Base classes for all market hunters.
 
 A Hunter discovers Polymarket markets matching a specific asset domain
-(Crypto, Weather, Economy) and surfaces the best candidate for evaluation.
+(Crypto, Economy) and surfaces the best candidate for evaluation.
 """
 
 from abc import ABC, abstractmethod
@@ -26,7 +26,7 @@ class BaseHunter(ABC):
 
     @abstractmethod
     def get_anchor_value(self) -> Optional[float]:
-        """Return the current real-world reference value (price, rate, temp, …)."""
+        """Return the current real-world reference value (price, rate, …)."""
 
     @abstractmethod
     def get_live_truth(self, market: MarketData) -> Optional[float]:
@@ -34,7 +34,7 @@ class BaseHunter(ABC):
 
     @abstractmethod
     def get_topic_type(self) -> str:
-        """Short domain identifier, e.g. 'Crypto', 'Weather', 'Economy'."""
+        """Short domain identifier, e.g. 'Crypto', 'Economy'."""
 
 
 class BasePolymarketHunter(BaseHunter):

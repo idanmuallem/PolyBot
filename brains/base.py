@@ -110,7 +110,7 @@ class BaseBrain(ABC):
         1 = trust the brain fully). This replaced a two-step design (shrink
         toward 0.5, then a separate model_weight market blend) that
         manufactured a spurious YES edge on cheap markets even when the brain
-        agreed with the market - see A1_TRADE_RATE_FINDINGS.md. With the
+        agreed with the market - see docs/reports/A1_TRADE_RATE_FINDINGS.md. With the
         market-anchored form, brain == market yields post == market (zero
         edge), so the model only moves price when it genuinely diverges.
         model_weight is subsumed by entry_k and is no longer a parameter.

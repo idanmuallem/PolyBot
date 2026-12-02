@@ -244,7 +244,7 @@ def test_wang_transform_crossover_bug_at_entry_lambda():
     # the crypto brain has ever actually produced sat in 0.25-0.45 - i.e.
     # entirely on the wrong side of the crossover - so in practice this
     # transform moved every real input AWAY from 0.5, the opposite of its
-    # own docstring's claim ("pulls toward 0.5"). See PHASE1_FINDINGS.md.
+    # own docstring's claim ("pulls toward 0.5"). See docs/reports/PHASE1_FINDINGS.md.
     for p in (0.25, 0.30, 0.35, 0.40, 0.45):
         shifted = wang_transform(p, -0.75)
         assert shifted < p, (

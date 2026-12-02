@@ -27,7 +27,7 @@ from core.trading_config import TradingConfig
 
 if TYPE_CHECKING:
     from trading.executor import TradeExecutor
-    from polymarket import PolymarketScannerHunter
+    from hunters.scanner import PolymarketScannerHunter
     from trading.risk_manager import PortfolioManager
     from trading.ledger import Ledger
     from trading.account import Account

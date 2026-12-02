@@ -14,7 +14,7 @@ from dataclasses import asdict
 
 from core.trading_config import TradingConfig
 
-REDACT_FIELDS = {"private_key", "openweather_api_key", "fred_api_key"}
+REDACT_FIELDS = {"private_key", "fred_api_key"}
 
 
 def main() -> None:

@@ -16,7 +16,7 @@ from core.bridge import DataBridge
 from core.models import MarketData, Position
 from core.trading_config import TradingConfig
 from core.wallet_context import WalletContext
-from polymarket import PolymarketScannerHunter
+from hunters.scanner import PolymarketScannerHunter
 from trading.executor import TradeExecutor
 from trading.fake_venue import FakeVenue
 from trading.venue import MarketRef

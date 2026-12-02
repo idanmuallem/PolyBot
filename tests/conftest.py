@@ -89,7 +89,7 @@ def wired_wallet_context(tmp_path, dry_run_config, bridge):
     """
     from tests.venue_harness import open_book_venue
     from trading.executor import TradeExecutor
-    from polymarket import PolymarketScannerHunter
+    from hunters.scanner import PolymarketScannerHunter
     from trading.risk_manager import PortfolioManager
     
     ctx = WalletContext(

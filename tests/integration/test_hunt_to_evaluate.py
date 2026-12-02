@@ -110,7 +110,7 @@ def test_asset_mismatch_guard_blocks_cross_contamination():
 
 @freeze_time("2026-06-02T00:00:00+00:00")
 def test_scanner_rejects_market_with_tte_too_short():
-    from polymarket import PolymarketScannerHunter
+    from hunters.scanner import PolymarketScannerHunter
     from core.bridge import DataBridge
 
     bridge = DataBridge()
@@ -142,7 +142,7 @@ def test_scanner_rejects_market_with_tte_too_short():
 
 @freeze_time("2026-06-02T00:00:00+00:00")
 def test_scanner_rejects_market_with_tte_too_long():
-    from polymarket import PolymarketScannerHunter
+    from hunters.scanner import PolymarketScannerHunter
     from core.bridge import DataBridge
 
     bridge = DataBridge()
