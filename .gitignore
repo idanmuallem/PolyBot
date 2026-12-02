@@ -11,3 +11,6 @@ PolyBot_New_Key.pub
 *.pem
 *.key
 .pytest_cache/
+
+.agents/
+.claude/
