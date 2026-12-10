@@ -1,51 +1,36 @@
-"""A live sell is a resting limit order: only what matched is a sale (#56).
+"""A live sell is fill-and-kill down to a floor, and only what sold is a sale
+(#56, #59).
 
 One engine tick at a time on a FakeVenue standing in for the CLOB, with a
-real Ledger and a movable clock. The held position is far past take-profit,
-so the first tick sells it.
+real Ledger.
 """
-from datetime import datetime, timedelta, timezone
-
 import pytest
 
 import ui.data_manager as dm
 from tests.tick_harness import levels, live_fake, make_tick_pipeline
 from trading.fake_venue import FakeVenue
-from trading.sell_orders import SELL_GRACE
+from trading.gate import MAX_EXIT_ATTEMPTS
+from trading.sell_orders import floor_price
 from trading.venue import MarketRef
 
 BTC = MarketRef(yes_token_id="btc-yes", no_token_id="btc-no", condition_id="0xbtc", slug="btc-100k")
 
 
-class Clock:
-    def __init__(self):
-        self.now = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
-
-    def __call__(self):
-        return self.now
-
-    def pass_grace(self):
-        self.now += SELL_GRACE + timedelta(seconds=1)
-
-
-def _engine(tmp_path, live, clock):
-    pipeline, ctx, rows = make_tick_pipeline(
-        tmp_path, paper=FakeVenue(), live=live, active="live", clock=clock,
-    )
+def _engine(tmp_path, live):
+    pipeline, ctx, rows = make_tick_pipeline(tmp_path, paper=FakeVenue(), live=live, active="live")
     dm.write_live_trading_requested(ctx.db_path, True)
     return pipeline, ctx, rows
 
 
-def _holding_10_shares_in_profit(tmp_path, matched=0.0, at_cancel=0.0):
-    live, clock = live_fake(cash=100.0), Clock()
-    pipeline, ctx, rows = _engine(tmp_path, live, clock)
+def _holding_10_shares_in_profit(tmp_path):
+    live = live_fake(cash=100.0)
+    pipeline, ctx, rows = _engine(tmp_path, live)
     live.list_market(BTC, yes_price=0.40)
     live.buy(BTC, "YES", 4.0)
     ctx.ledger.record_entry(token_id="btc-yes", condition_id="0xbtc", side="YES", shares=10.0,
                             price=0.40, venue="live", strategy="crypto")
-    live.set_price(BTC, "YES", 0.80)
-    live.rest_sells(matched=matched, at_cancel=at_cancel)
-    return pipeline, ctx, rows, live, clock
+    live.set_price(BTC, "YES", 0.80)  # far past take-profit
+    return pipeline, ctx, rows, live
 
 
 def _sales(ctx):
@@ -56,108 +41,109 @@ def _held(ctx):
     return [h.shares for h in ctx.ledger.open_positions(venue="live")]
 
 
+class _SeenAbove(FakeVenue):
+    """Positions are marked at *seen*, above what anyone bids."""
+    seen = 0.80
+
+    def open_positions(self):
+        positions = super().open_positions()
+        for p in positions:
+            p.current_price = self.seen
+        return positions
+
+
+@pytest.mark.parametrize("reason, floor", [("STOP-LOSS", 0.45), ("TAKE-PROFIT", 0.48)])
+def test_the_floor_is_wider_for_a_stop_loss(reason, floor):
+    assert floor_price(0.50, reason) == floor
+
+
 @pytest.mark.asyncio
-async def test_an_accepted_unfilled_sell_is_not_a_sale(tmp_path):
-    pipeline, ctx, rows, live, _ = _holding_10_shares_in_profit(tmp_path)
-
-    await pipeline.tick()
-    await pipeline.tick()
-
-    assert _sales(ctx) == []
-    assert _held(ctx) == [10.0]
-    assert len(live.resting_order_ids()) == 1  # one order, not one per tick
-    assert "RECONCILE-DRIFT" not in levels(rows)
-
-
-@pytest.mark.asyncio
-async def test_a_sell_matched_at_once_is_recorded_at_once(tmp_path):
-    pipeline, ctx, _, _, _ = _holding_10_shares_in_profit(tmp_path, matched=10.0)
+async def test_a_filled_sale_is_recorded_at_the_price_it_got(tmp_path):
+    pipeline, ctx, _, _ = _holding_10_shares_in_profit(tmp_path)
 
     await pipeline.tick()
 
-    assert [(s["shares"], s["reason"]) for s in _sales(ctx)] == [(10.0, "TAKE-PROFIT")]
+    assert [(s["shares"], s["price"], s["reason"]) for s in _sales(ctx)] == [(10.0, 0.80, "TAKE-PROFIT")]
     assert _held(ctx) == []
-    assert ctx.ledger.sell_orders() == []
 
 
 @pytest.mark.asyncio
-async def test_a_partly_filled_sell_records_only_the_matched_shares(tmp_path):
-    pipeline, ctx, _, live, clock = _holding_10_shares_in_profit(tmp_path, matched=3.0, at_cancel=1.0)
-    await pipeline.tick()
-    assert _sales(ctx) == []  # still resting: may fill more
+async def test_a_partly_filled_sale_records_only_what_sold(tmp_path):
+    pipeline, ctx, _, live = _holding_10_shares_in_profit(tmp_path)
+    live.limit_depth(BTC, "YES", 4.0)
 
-    live.rest_sells()  # the next order matches nothing
-    clock.pass_grace()
     await pipeline.tick()
 
     assert [s["shares"] for s in _sales(ctx)] == [4.0]
     assert _held(ctx) == [6.0]
-    assert len(live.cancelled) == 1
-    # The rest is managed again: a new order for what is still held.
-    assert [o.shares for o in ctx.ledger.sell_orders()] == [6.0]
+    assert live.resting_order_ids() == []
 
 
 @pytest.mark.asyncio
-async def test_a_resting_sell_is_cancelled_after_a_restart(tmp_path):
-    pipeline, ctx, _, live, clock = _holding_10_shares_in_profit(tmp_path)
-    await pipeline.tick()
-    [order_id] = live.resting_order_ids()
+async def test_no_bid_at_the_floor_is_not_a_sale_nor_a_step_to_giving_up(tmp_path):
+    pipeline, ctx, rows, live = _holding_10_shares_in_profit(tmp_path)
+    live.__class__ = _SeenAbove
+    live.set_price(BTC, "YES", 0.60)
 
-    clock.pass_grace()
-    restarted, ctx, _ = _engine(tmp_path, live, clock)
-    await restarted.tick()
+    for _ in range(MAX_EXIT_ATTEMPTS + 1):
+        await pipeline.tick()
 
-    assert live.cancelled == [order_id]
     assert _sales(ctx) == []
     assert _held(ctx) == [10.0]
+    assert "EXPIRED" not in levels(rows)
+
+    live.set_price(BTC, "YES", 0.79)  # a bid inside the floor
+    await pipeline.tick()
+    assert [s["price"] for s in _sales(ctx)] == [0.79]
 
 
 @pytest.mark.asyncio
-async def test_a_resting_live_sell_is_followed_after_switching_to_paper(tmp_path):
-    pipeline, ctx, _, live, clock = _holding_10_shares_in_profit(tmp_path)
+async def test_an_unread_fill_is_followed_not_resold_and_survives_a_restart(tmp_path):
+    pipeline, ctx, rows, live = _holding_10_shares_in_profit(tmp_path)
+    live.limit_depth(BTC, "YES", 3.0)
+    live.fail_order_reads()
+
+    await pipeline.tick()
     await pipeline.tick()
 
-    dm.write_live_trading_requested(ctx.db_path, False)
-    clock.pass_grace()
-    await pipeline.tick()
+    assert _sales(ctx) == []
+    assert _held(ctx) == [10.0]
+    assert len(live.fills) == 2  # the buy and one sale, not one per tick
+    assert "RECONCILE-DRIFT" not in levels(rows)
 
-    assert live.resting_order_ids() == []
+    live.restore_order_reads()
+    live.limit_depth(BTC, "YES", 0.0)  # nothing more to take
+    restarted, ctx, _ = _engine(tmp_path, live)
+    await restarted.tick()
+
+    assert [s["shares"] for s in _sales(ctx)] == [3.0]
+    assert _held(ctx) == [7.0]
     assert ctx.ledger.sell_orders() == []
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fail, restore", [
-    ("fail_cancels", "restore_cancels"),
-    ("fail_order_reads", "restore_order_reads"),
-])
-async def test_a_failed_cancel_or_unreadable_fill_is_not_done(tmp_path, fail, restore):
-    pipeline, ctx, _, live, clock = _holding_10_shares_in_profit(tmp_path, matched=3.0)
-    await pipeline.tick()
-    getattr(live, fail)()
-    clock.pass_grace()
-
+async def test_an_unread_live_sale_is_followed_after_switching_to_paper(tmp_path):
+    pipeline, ctx, _, live = _holding_10_shares_in_profit(tmp_path)
+    live.fail_order_reads()
     await pipeline.tick()
 
-    assert _sales(ctx) == []
-    assert _held(ctx) == [10.0]
-    assert len(ctx.ledger.sell_orders()) == 1  # still followed
-
-    getattr(live, restore)()
-    live.rest_sells()
+    dm.write_live_trading_requested(ctx.db_path, False)
+    live.restore_order_reads()
     await pipeline.tick()
 
-    assert [s["shares"] for s in _sales(ctx)] == [3.0]
-    assert _held(ctx) == [7.0]
+    assert ctx.ledger.sell_orders() == []
+    assert [s["venue"] for s in _sales(ctx)] == ["live"]
 
 
-def test_raising_cash_waits_for_a_resting_sell(tmp_path):
-    pipeline, ctx, _, live, _ = _holding_10_shares_in_profit(tmp_path)
+def test_raising_cash_waits_for_an_unread_sale(tmp_path):
+    pipeline, ctx, _, live = _holding_10_shares_in_profit(tmp_path)
     eth = MarketRef(yes_token_id="eth-yes", condition_id="0xeth", slug="eth")
     live.list_market(eth, yes_price=0.50)
     live.buy(eth, "YES", 5.0)
+    live.fail_order_reads()
     pipeline.venue = live
 
     assert ctx.portfolio_manager.free_up_capital(1000.0, lambda *a: None) is False
     assert ctx.portfolio_manager.free_up_capital(1000.0, lambda *a: None) is False
 
-    assert len(live.resting_order_ids()) == 1
+    assert len([f for f in live.fills if f[0] == "sell"]) == 1

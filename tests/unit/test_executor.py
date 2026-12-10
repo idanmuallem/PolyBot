@@ -325,7 +325,7 @@ def test_dry_run_sell_closes_the_venue_position():
     venue.buy(MarketRef(yes_token_id="tok1", no_token_id="tok1_no"), "YES", 5.0)
     executor = _make_executor(venue=venue)
 
-    assert executor.sell_position("tok1", 10.0, 0.50, log_func=lambda *a, **kw: None) is True
+    assert executor.sell_position("tok1", 10.0, 0.50, log_func=lambda *a, **kw: None).shares == 10.0
     assert executor.get_open_positions() == []
 
 
@@ -439,12 +439,12 @@ def test_live_rejected_buy_is_not_a_trade():
 
 
 def test_live_sell_posts_a_sell_at_the_given_price():
-    executor, client = _live_executor({})
+    executor, client = _live_executor({"tok1": 10.0})
     rows = []
 
-    order = executor.sell_position("tok1", 10.0, 0.55, log_func=lambda level, *a: rows.append(level))
+    sale = executor.sell_position("tok1", 10.0, 0.55, log_func=lambda level, *a: rows.append(level))
 
-    assert order.id == "order_tok1"  # accepted, not yet known to be filled
+    assert sale.shares == 10.0
     assert client.orders == [("tok1", 0.55, "SELL", 10.0)]
     assert rows == ["SELL"]
 

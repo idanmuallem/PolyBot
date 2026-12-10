@@ -1,4 +1,5 @@
 """Integration: pipeline stages 2-4 (Evaluate → Risk → Execute) with mocked executor."""
+from tests.venue_harness import SOLD_ALL
 from datetime import datetime, timezone, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -172,7 +173,7 @@ def _exit_position(pipeline, level, pnl_ratio, live_ev, token_id="tok1"):
         pnl_ratio=pnl_ratio, side="YES", live_ev=live_ev,
     )
     pipeline.executor.get_open_positions = MagicMock(side_effect=[[pos], []])
-    pipeline.executor.sell_position = MagicMock(return_value=True)
+    pipeline.executor.sell_position = MagicMock(return_value=SOLD_ALL)
     log_calls = []
     pipeline.portfolio_manager.manage_portfolio(
         lambda lvl, asset_type, tok, payload: log_calls.append((lvl, payload))

@@ -19,9 +19,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Dict, Tuple
 
-from trading.venue import MarketRef, normalize_side
+from trading.venue import MarketRef, SellFill, normalize_side
 
 _BOOK_DEPTH = 1_000_000.0
+
+
+# A sale of everything asked for, at the price the caller saw (for executor mocks).
+SOLD_ALL = SellFill(float("inf"))
 
 
 class PmTraderMarketStub:
