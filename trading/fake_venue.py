@@ -2,11 +2,11 @@
 
 Behaves like PaperVenue through the Venue port (see the shared contract in
 tests/unit/test_venue_contract.py): fills at the listed price with no
-slippage, refuses what it can't fill, and settles closed markets. Its fee
-rate is zero until charge_fees(), and shows only in fill_fee(), not in cash.
+slippage, charges each market's fee schedule, refuses what it can't fill,
+and settles closed markets.
 
 Exchange controls for tests: list_market(), set_price(), close_market(),
-charge_fees(), limit_depth(),
+limit_depth(),
 fail_position_reads() / restore_position_reads().
 
 Resting buys (the live CLOB's behaviour, for tests of the engine around
@@ -22,10 +22,11 @@ import itertools
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+from core.fees import fee_schedule_or_assumed
 from core.models import Position
 from trading.venue import (
     FillReasons, LimitOrder, MarketRef, PositionsUnavailable, Resolution, log_paper_buy,
-    log_paper_sell, log_placement_failed, normalize_side, report_resolution, taker_fee,
+    log_paper_sell, log_placement_failed, most_fee_on_buy, normalize_side, report_resolution,
 )
 
 MIN_ORDER_USD = 1.0  # same floor pm_trader enforces
@@ -71,7 +72,6 @@ class FakeVenue:
         self._cancels_fail = False
         self._depth: Dict[str, float] = {}            # token -> shares a limit order can get
         self.cancelled: List[Any] = []                # order ids cancelled
-        self._fee_rate_bps = 0
 
         # Every buy/sell that landed, in order: (op, token_id, shares, usd).
         self.fills: List[tuple] = []
@@ -89,10 +89,6 @@ class FakeVenue:
 
     def close_market(self, market: MarketRef, winning_side: str) -> None:
         self._winners[market] = normalize_side(winning_side)
-
-    def charge_fees(self, rate_bps: int) -> None:
-        """The fee rate fill_fee() applies from now on."""
-        self._fee_rate_bps = int(rate_bps)
 
     def limit_depth(self, market: MarketRef, side: str, shares: float) -> None:
         """Only *shares* are on offer to a limit order: it fills that much
@@ -173,7 +169,8 @@ class FakeVenue:
         if self._market_closed(holding.market):
             return False
         proceeds = shares * price
-        self._cash += proceeds
+        schedule = fee_schedule_or_assumed(holding.market.fee_schedule, str(token_id))
+        self._cash += proceeds - schedule.fee(price, shares)
         remaining = holding.shares - shares
         if remaining <= 1e-9:
             del self._holdings[str(token_id)]
@@ -196,7 +193,10 @@ class FakeVenue:
             "market": market, "side": normalize_side(side),
             "usd": float(usd), "limit_price": float(limit_price),
         }
-        return LimitOrder(id=order_id, token_id=token, details={"limit_price": float(limit_price)})
+        return LimitOrder(id=order_id, token_id=token, details={
+            "limit_price": float(limit_price),
+            "fee_schedule": fee_schedule_or_assumed(market.fee_schedule, token),
+        })
 
     def poll_limit_orders(self, orders: Sequence[LimitOrder]) -> Dict[Any, float]:
         if any(order.id in self._resting for order in orders):
@@ -226,7 +226,7 @@ class FakeVenue:
         return self._pending.pop(order.id, None) is not None
 
     def fill_fee(self, order: LimitOrder, shares: float) -> float:
-        return taker_fee(self._fee_rate_bps, order.details["limit_price"], shares)
+        return order.details["fee_schedule"].fee(order.details["limit_price"], shares)
 
     def resolve_closed_markets(
         self,
@@ -292,13 +292,14 @@ class FakeVenue:
             return 0.0
         if max_price is not None and price > max_price:
             return 0.0
-        if usd < MIN_ORDER_USD or usd > self._cash + 1e-9:
+        schedule = fee_schedule_or_assumed(market.fee_schedule, token)
+        if usd < MIN_ORDER_USD or usd + most_fee_on_buy(schedule, usd) > self._cash + 1e-9:
             return 0.0
         shares = usd / price
         if arbitrage and token in self._depth:
             shares = min(shares, self._depth[token])
             usd = shares * price
-        self._cash -= usd
+        self._cash -= usd + schedule.fee(price, shares)
         self._add_holding(market, side, shares, usd, arbitrage)
         self.fills.append(("buy", token, shares, usd))
         return shares

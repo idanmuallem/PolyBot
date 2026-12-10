@@ -15,9 +15,11 @@ market's position is settled and reported.
 import pytest
 
 from tests.tick_harness import levels, make_tick_pipeline
+from core.fees import FeeSchedule
 from trading.venue import MarketRef
 
-BTC = MarketRef(yes_token_id="btc-yes", no_token_id="btc-no", condition_id="0xbtc", slug="btc-100k")
+BTC = MarketRef(yes_token_id="btc-yes", no_token_id="btc-no", condition_id="0xbtc", slug="btc-100k",
+                fee_schedule=FeeSchedule(0.0))
 
 
 @pytest.mark.asyncio

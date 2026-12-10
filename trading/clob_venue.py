@@ -18,9 +18,10 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 import requests
 from eth_utils import to_checksum_address
 
+from core.fees import fee_schedule_or_assumed
 from core.models import Position
 from trading.venue import (
-    FillReasons, LimitOrder, MarketRef, PositionsUnavailable, log_placement_failed, normalize_side, taker_fee,
+    FillReasons, LimitOrder, MarketRef, PositionsUnavailable, log_placement_failed, normalize_side,
     whole_cent_shares,
 )
 
@@ -266,7 +267,10 @@ class ClobVenue:
             logger.warning(f"[LIVE] Limit buy for {token_id} not accepted: {order_resp}")
             log_placement_failed(log_func, token_id, "order_placement_failed", response=order_resp)
             return None
-        return LimitOrder(id=order_id, token_id=token_id, details={"limit_price": float(limit_price)})
+        return LimitOrder(id=order_id, token_id=token_id, details={
+            "limit_price": float(limit_price),
+            "fee_schedule": fee_schedule_or_assumed(market.fee_schedule, token_id),
+        })
 
     def poll_limit_orders(self, orders: Sequence[LimitOrder]) -> Dict[Any, float]:
         """Shares matched so far per order (the CLOB's size_matched). An
@@ -288,13 +292,9 @@ class ClobVenue:
 
     def fill_fee(self, order: LimitOrder, shares: float) -> float:
         """The CLOB's order status carries no fee amount, so this applies
-        the token's fee rate, the one signed into the order."""
-        try:
-            rate_bps = self.client.get_fee_rate_bps(order.token_id)
-            return taker_fee(rate_bps, order.details["limit_price"], shares)
-        except Exception as exc:
-            logger.warning(f"[LIVE] Fee rate read failed for {order.token_id}: {exc}")
-            return 0.0
+        the market's fee schedule. (/fee-rate's base_fee is a flag, not a
+        rate: see issue #49.)"""
+        return order.details["fee_schedule"].fee(order.details["limit_price"], shares)
 
     def cancel_limit_order(self, order: LimitOrder, log_func: Optional[Callable] = None) -> bool:
         """Cancel a resting order. False when the call failed or the CLOB

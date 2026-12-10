@@ -3,6 +3,7 @@ through the Account (the single cash writer, which also keeps the daily
 budget)."""
 import pytest
 
+from core.fees import FeeSchedule
 from core.bridge import DataBridge
 from core.trading_config import TradingConfig
 from trading.account import Account
@@ -13,7 +14,8 @@ from trading.venue import MarketRef
 
 
 def _market(name):
-    return MarketRef(yes_token_id=name, no_token_id=f"{name}-no", condition_id=f"c-{name}", slug=name)
+    return MarketRef(yes_token_id=name, no_token_id=f"{name}-no", condition_id=f"c-{name}", slug=name,
+                     fee_schedule=FeeSchedule(0.0))
 
 
 def _make_components(cash=50.0, take_profit=0.20, stop_loss=-0.50):

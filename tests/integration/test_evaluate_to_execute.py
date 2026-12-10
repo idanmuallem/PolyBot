@@ -8,6 +8,7 @@ from freezegun import freeze_time
 
 from brains.pricing_engine import market_anchored_shrink
 from core.bridge import DataBridge
+from core.fees import FeeSchedule
 from core.models import MarketData, Position
 from core.trading_config import TradingConfig
 from core.wallet_context import WalletContext
@@ -71,6 +72,7 @@ def _market(price=0.40, strike=95_000.0, expiry_days=10, asset_type="Crypto::BTC
         market_name="Bitcoin — BTC price market",
         initial_price=price, volume=500_000.0,
         expiry_date=expiry, no_market_id="tok1_no",
+        fee_schedule=FeeSchedule(0.0),
     )
 
 

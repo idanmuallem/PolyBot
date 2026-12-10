@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 from typing import Optional
 
+from core.fees import FeeSchedule
+
 # Market entry price bounds — shared by hunters, executor, and pipeline.
 PRICE_FLOOR = 0.30
 PRICE_CEILING = 0.80
@@ -20,6 +22,7 @@ class MarketData:
     slug: Optional[str] = None           # Polymarket market slug
     description: str = ""                # Gamma API's resolution-criteria text (see
                                           # brains/crypto.py's touch-vs-expiry classifier)
+    fee_schedule: Optional[FeeSchedule] = None  # None: unknown (see core/fees.py)
 
 
 @dataclass
@@ -28,6 +31,7 @@ class TradeSignal:
     expected_value: float   # EV of the chosen side, computed off post_prob
     kelly_size: float       # raw Kelly fraction (edge/odds) for the chosen side, unclamped
     is_tradable: bool       # meets EV threshold and positive kelly
+    entry_cost: float       # entry_price plus the taker fee per share
 
     # Pricing diagnostics (see BaseBrain.evaluate() in brains/base.py) -
     # populated even when is_tradable is False, so callers can log why.

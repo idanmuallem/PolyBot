@@ -6,7 +6,6 @@ scenario, whatever venue is under test:
     list_market(ref, yes_price)       -- make a binary market tradeable
     set_price(ref, side, price)       -- move one side's price
     close_market(ref, winning_side)   -- close the market with a winner
-    charge_fees(rate_bps)             -- set the market's fee rate
     fail_position_reads()             -- positions can't be read (an outage)
     restore_position_reads()          -- ... until this
 
@@ -32,7 +31,6 @@ class PmTraderMarketStub:
         # key (slug or condition_id) -> market record
         self._markets: Dict[str, dict] = {}
         self._token_prices: Dict[str, float] = {}
-        self._fee_rate_bps = 0
 
     # -- harness controls ----------------------------------------------------
 
@@ -59,9 +57,6 @@ class PmTraderMarketStub:
         record = self._record(ref)
         record["closed"] = True
         record["winner"] = normalize_side(winning_side)
-
-    def charge_fees(self, rate_bps: int) -> None:
-        self._fee_rate_bps = int(rate_bps)
 
     def fail_position_reads(self) -> None:
         """Break the paper engine's portfolio read (its sqlite ledger)."""
@@ -114,9 +109,6 @@ class PmTraderMarketStub:
 
     def get_midpoint(self, token_id: str) -> float:
         return float(self._token_prices.get(token_id, 0.0))
-
-    def get_fee_rate(self, token_id: str) -> int:
-        return self._fee_rate_bps
 
     def get_tick_size(self, token_id: str) -> float:
         return 0.01

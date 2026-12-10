@@ -8,6 +8,10 @@ Construction needs a working pm_trader. Its data directory and starting
 balance are passed in (see PaperVenue.for_wallet()); this module reads no
 environment variables.
 
+Fees: pm_trader's own fee formula isn't Polymarket's, so its rate is pinned
+to zero and this venue debits the market's FeeSchedule (core/fees.py) from
+paper cash on every fill.
+
 Thread affinity: pm_trader.Engine opens its sqlite3 connection with the
 library default check_same_thread=True and offers no override, so every
 call on a PaperVenue must come from the thread that first used it (in
@@ -23,10 +27,11 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from core.fees import FeeSchedule, fee_schedule_or_assumed
 from core.models import Position
 from trading.venue import (
     FillReasons, LimitOrder, MarketRef, PositionsUnavailable, Resolution, log_paper_buy, log_paper_sell,
-    log_placement_failed, normalize_side, report_resolution, taker_fee,
+    log_placement_failed, most_fee_on_buy, normalize_side, report_resolution,
 )
 
 logger = logging.getLogger(__name__)
@@ -71,6 +76,7 @@ class PaperVenue:
         self.engine = Engine(path)
         if market_api is not None:
             self.engine.api = market_api
+        self.engine.api.get_fee_rate = lambda token_id: 0  # see "Fees" above
 
         try:
             self.engine.get_account()
@@ -83,6 +89,9 @@ class PaperVenue:
         # entry path. Lets resolve_closed_markets() skip arbitrage legs while
         # ENABLE_ARBITRAGE is off without knowing about strategy tagging.
         self._arbitrage_tokens: set = set()
+        # token_id -> the schedule it was bought under, persisted with the
+        # token map: a sale names only the token.
+        self._fee_schedules: Dict[str, FeeSchedule] = {}
         self._skip_warned_at: Dict[str, float] = {}
 
         # Engine.get_portfolio() makes one live HTTP call per open position,
@@ -171,6 +180,11 @@ class PaperVenue:
         if not slug_or_id:
             return False
         outcome = normalize_side(side).lower()
+        token = market.token_for(side)
+        schedule = fee_schedule_or_assumed(market.fee_schedule, token)
+        if float(usd) + most_fee_on_buy(schedule, usd) > self.cash():
+            logger.warning(f"[PAPER] Buy failed for {slug_or_id} {outcome}: not enough cash for ${usd} plus fee")
+            return False
 
         try:
             result = self.engine.buy(slug_or_id, outcome, float(usd))
@@ -178,12 +192,13 @@ class PaperVenue:
             logger.warning(f"[PAPER] Buy failed for {slug_or_id} {outcome}: {exc}")
             return False
 
-        self._remember_token(market.token_for(side), slug_or_id, outcome)
+        self._remember_token(token, slug_or_id, outcome, schedule)
+        fee = self._charge_fee(token, result.trade.avg_price, result.trade.shares)
         self._invalidate_positions()
         logger.info(
             f"[PAPER] BUY {outcome.upper()} ${float(usd):.2f} -> "
             f"{result.trade.shares:.4f} shares @ ${result.trade.avg_price:.4f} "
-            f"(fee=${result.trade.fee:.4f}, slippage={result.trade.slippage:.1f}bps)"
+            f"(fee=${fee:.4f}, slippage={result.trade.slippage:.1f}bps)"
         )
         return True
 
@@ -207,10 +222,11 @@ class PaperVenue:
         # Without this, a caller reading positions right after the sale
         # (PortfolioManager's trailing refresh) sees the pre-sale snapshot
         # and sells the same, already-closed position again every tick.
+        fee = self._charge_fee(str(token_id), result.trade.avg_price, result.trade.shares)
         self._invalidate_positions()
         logger.info(
             f"[PAPER] SELL {outcome.upper()} {float(shares):.4f} shares -> "
-            f"${result.trade.amount_usd:.2f} @ ${result.trade.avg_price:.4f}"
+            f"${result.trade.amount_usd:.2f} @ ${result.trade.avg_price:.4f} (fee=${fee:.4f})"
         )
         return True
 
@@ -228,6 +244,13 @@ class PaperVenue:
             log_placement_failed(log_func, market.token_for(side), "limit_order_placement_failed")
             return None
         outcome = normalize_side(side).lower()
+        token = market.token_for(side)
+        schedule = fee_schedule_or_assumed(market.fee_schedule, token)
+        # pm_trader would check cash for the price alone when it fills.
+        if float(usd) + most_fee_on_buy(schedule, usd) > self.cash():
+            logger.warning(f"[PAPER] Limit buy for {slug_or_id} {outcome}: not enough cash for ${usd} plus fee")
+            log_placement_failed(log_func, token, "limit_order_placement_failed")
+            return None
 
         try:
             order = self.engine.place_limit_order(
@@ -238,16 +261,15 @@ class PaperVenue:
             log_placement_failed(log_func, market.token_for(side), "limit_order_placement_failed")
             return None
 
-        token = market.token_for(side)
         # Recorded even if the order never fills: an unused mapping costs
         # nothing; only positions that exist are ever looked up through it.
         self._arbitrage_tokens.add(token)
-        self._remember_token(token, slug_or_id, outcome)
+        self._remember_token(token, slug_or_id, outcome, schedule)
         logger.info(
             f"[PAPER] LIMIT BUY {outcome.upper()} ${float(usd):.2f} @ "
             f"<= ${float(limit_price):.4f} -- order id {order.get('id')}"
         )
-        return LimitOrder(id=order.get("id"), token_id=token, details=dict(order))
+        return LimitOrder(id=order.get("id"), token_id=token, details={**order, "fee_schedule": schedule})
 
     def poll_limit_orders(self, orders: Sequence[LimitOrder]) -> Dict[Any, float]:
         """One check_orders() pass (pm_trader fills with fill-and-kill
@@ -255,8 +277,10 @@ class PaperVenue:
         fills and closes the order), then the shares held per order's
         token, read fresh from the engine's ledger rather than the cache."""
         try:
-            if self.engine.check_orders():
+            checked = self.engine.check_orders()
+            if checked:
                 self._invalidate_positions()
+                self._charge_limit_fills(sum(1 for c in checked if c.get("action") == "filled"))
         except Exception as exc:
             logger.warning(f"[PAPER] check_orders failed: {exc}")
 
@@ -280,15 +304,9 @@ class PaperVenue:
             return False
 
     def fill_fee(self, order: LimitOrder, shares: float) -> float:
-        """From the fee rate, not pm_trader's trade record: pm_trader
-        applies the rate to the dollars spent, which would let Dry run keep
-        a basket Live run unwinds."""
-        try:
-            rate_bps = self.engine.api.get_fee_rate(order.token_id)
-            return taker_fee(rate_bps, order.details["limit_price"], shares)
-        except Exception as exc:
-            logger.warning(f"[PAPER] Fee rate read failed for {order.token_id}: {exc}")
-            return 0.0
+        """At the limit price, as on the CLOB. A paper fill below the limit
+        was debited at its own price."""
+        return order.details["fee_schedule"].fee(order.details["limit_price"], shares)
 
     def resolve_closed_markets(
         self,
@@ -346,12 +364,29 @@ class PaperVenue:
             self._skip_warned_at[key] = now
             logger.warning(message)
 
+    def _charge_fee(self, token_id: str, price: float, shares: float) -> float:
+        """Debit the fee on one fill from paper cash; return it."""
+        schedule = fee_schedule_or_assumed(self._fee_schedules.get(token_id), token_id)
+        fee = schedule.fee(price, shares)
+        if fee:
+            self.engine.db.update_cash(self.engine.get_account().cash - fee)
+        return fee
+
+    def _charge_limit_fills(self, count: int) -> None:
+        """Charge the *count* newest trades: check_orders() has just made them."""
+        for trade in self.engine.db.get_trades(count) if count else []:
+            token = self._token_for_position(trade.market_slug, trade.outcome)
+            self._charge_fee(token, trade.avg_price, trade.shares)
+
     def _invalidate_positions(self) -> None:
         self._positions_cache_at = 0.0
         self._positions_cache_current = False
 
-    def _remember_token(self, token_id: str, slug_or_id: str, outcome: str) -> None:
+    def _remember_token(
+        self, token_id: str, slug_or_id: str, outcome: str, schedule: FeeSchedule,
+    ) -> None:
         self._token_map[str(token_id)] = (slug_or_id, outcome)
+        self._fee_schedules[str(token_id)] = schedule
         self._save_token_map()
 
     def _token_for_position(self, slug: str, outcome: str) -> str:
@@ -425,6 +460,9 @@ class PaperVenue:
             if isinstance(raw, dict) and "tokens" in raw:
                 self._token_map = {k: tuple(v) for k, v in raw.get("tokens", {}).items()}
                 self._arbitrage_tokens = set(raw.get("arbitrage_tokens", []))
+                self._fee_schedules = {
+                    k: FeeSchedule(*v) for k, v in raw.get("fee_schedules", {}).items()
+                }
             else:
                 # Legacy format (before arbitrage tagging): flat token -> [slug, outcome].
                 self._token_map = {k: tuple(v) for k, v in raw.items()}
@@ -441,6 +479,9 @@ class PaperVenue:
                 json.dump({
                     "tokens": self._token_map,
                     "arbitrage_tokens": sorted(self._arbitrage_tokens),
+                    "fee_schedules": {
+                        k: [s.rate, s.exponent] for k, s in self._fee_schedules.items()
+                    },
                 }, f)
         except Exception as exc:
             logger.warning(f"[PAPER] Failed to save token map: {exc}")

@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
+from core.fees import FeeSchedule
 from core.models import MarketData
 from core.trading_config import TradingConfig
 from tests.tick_harness import FixedMarketScanner, FixedSignals, make_tick_pipeline
@@ -31,21 +32,23 @@ def _config(**overrides):
     return config
 
 
-def _btc_market(token="tok1", price=0.40):
+def _btc_market(token="tok1", price=0.40, fee_rate=0.0):
     expiry = (datetime.now(timezone.utc) + timedelta(days=10)).isoformat()
     return MarketData(
         market_id=token, asset_type="Crypto::BTCUSDT", strike_price=95_000.0,
         question=f"Will BTC exceed $95,000? ({token})", market_name=f"BTC market {token}",
         initial_price=price, volume=500_000.0, expiry_date=expiry, no_market_id=f"{token}_no",
+        fee_schedule=FeeSchedule(fee_rate),
     )
 
 
-def _leg(token_id, price=0.40):
+def _leg(token_id, price=0.40, fee_rate=0.0):
     market = MarketData(
         market_id=token_id, asset_type="Arbitrage::EventSum", strike_price=0.0,
         question=f"Outcome {token_id}?", market_name=f"Test Event - {token_id}",
         initial_price=price, volume=100_000.0, no_market_id=f"{token_id}_no",
         condition_id=f"cond_{token_id}", slug=f"slug-{token_id}",
+        fee_schedule=FeeSchedule(fee_rate),
     )
     return StrategySignal(
         market=market, side="YES", price=price, bet_amount_usd=1.0,
@@ -53,8 +56,8 @@ def _leg(token_id, price=0.40):
     )
 
 
-def _pipeline(tmp_path, config, markets=(), legs=(), clock=None):
-    venue = FakeVenue(cash=1000.0)
+def _pipeline(tmp_path, config, markets=(), legs=(), clock=None, cash=1000.0):
+    venue = FakeVenue(cash=cash)
     for market in markets:
         venue.list_market(MarketRef.from_market(market), market.initial_price)
     for leg in legs:
@@ -68,10 +71,10 @@ def _pipeline(tmp_path, config, markets=(), legs=(), clock=None):
     return pipeline, ctx, rows, venue
 
 
-async def _tick(pipeline):
-    # The brain sees a 0.70 fair value for a market priced 0.40: EV clears
-    # min_ev and Kelly sizes far past the $3 max-bet ceiling.
-    with patch("brains.crypto.HybridCryptoBrain._calculate_probability", return_value=0.70):
+async def _tick(pipeline, fair=0.70):
+    # By default the brain sees a 0.70 fair value for a market priced 0.40:
+    # EV clears min_ev and Kelly sizes far past the $3 max-bet ceiling.
+    with patch("brains.crypto.HybridCryptoBrain._calculate_probability", return_value=fair):
         await pipeline.tick()
 
 
@@ -190,3 +193,81 @@ async def test_partly_filled_arbitrage_spend_is_the_same_after_a_restart(tmp_pat
     assert ctx.bridge.spent_today == pytest.approx(1.0)
     _, restarted_ctx, _, _ = _pipeline(tmp_path, config)
     assert restarted_ctx.bridge.spent_today == pytest.approx(1.0)
+
+
+@pytest.mark.asyncio
+async def test_a_model_entry_pays_its_markets_fee(tmp_path):
+    market = _btc_market(fee_rate=0.05)
+    pipeline, _, _, venue = _pipeline(tmp_path, _config(), markets=[market])
+
+    await _tick(pipeline)
+
+    # $3 at $0.40 is 7.5 shares; the fee is 7.5 x 0.05 x 0.40 x 0.60 = $0.09.
+    assert venue.cash() == pytest.approx(1000.0 - 3.0 - 0.09)
+
+
+# -- the fee is part of what a share costs (#51) ------------------------------
+# At price 0.40 and rate 0.05 a share costs 0.40 + 0.05 x 0.40 x 0.60 = 0.412.
+
+@pytest.mark.parametrize("fee_rate, trades", [(0.0, 1), (0.05, 0)])
+@pytest.mark.asyncio
+async def test_an_edge_smaller_than_the_fee_is_not_traded(tmp_path, fee_rate, trades):
+    market = _btc_market(fee_rate=fee_rate)
+    pipeline, _, _, venue = _pipeline(tmp_path, _config(), markets=[market])
+
+    await _tick(pipeline, fair=0.53)  # EV 0.325 on the price, 0.286 with the fee (min 0.30)
+
+    assert len(venue.fills) == trades
+
+
+@pytest.mark.parametrize("fee_rate, bet", [
+    (0.0, 2.0),                          # 0.25 x 16 x (0.70 - 0.40) / 0.60
+    (0.05, 4.0 * 0.288 / 0.588),         # 0.25 x 16 x (0.70 - 0.412) / (1 - 0.412)
+])
+@pytest.mark.asyncio
+async def test_kelly_sizes_on_the_fee_inclusive_cost(tmp_path, fee_rate, bet):
+    market = _btc_market(fee_rate=fee_rate)
+    config = _config(bankroll_usd=16.0, kelly_fraction=0.25)
+    pipeline, _, _, venue = _pipeline(tmp_path, config, markets=[market])
+
+    await _tick(pipeline)
+
+    [(_, _, _, spent)] = venue.fills
+    assert spent == pytest.approx(bet)
+
+
+@pytest.mark.asyncio
+async def test_price_bounds_apply_to_the_market_price_not_the_cost(tmp_path):
+    market = _btc_market(price=0.80, fee_rate=0.05)  # costs 0.808, past PRICE_CEILING
+    pipeline, _, _, venue = _pipeline(tmp_path, _config(min_ev=0.10), markets=[market])
+
+    await _tick(pipeline, fair=0.99)
+
+    assert len(venue.fills) == 1
+
+
+# -- cash has to cover the fee too --------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_bet_downsized_to_the_cash_leaves_room_for_the_fee(tmp_path):
+    market = _btc_market(fee_rate=0.05)
+    # The $3 bet fits in the cash, its fee does not.
+    pipeline, _, _, venue = _pipeline(tmp_path, _config(), markets=[market], cash=3.0)
+
+    await _tick(pipeline)
+
+    [(_, _, _, spent)] = venue.fills
+    assert spent == pytest.approx(2.85)  # 3.00 / 1.05, in whole cents
+    assert venue.cash() >= 0.0
+
+
+@pytest.mark.asyncio
+async def test_a_basket_whose_fees_do_not_fit_in_cash_is_not_placed(tmp_path):
+    legs = [_leg("tokA", fee_rate=0.05), _leg("tokB", fee_rate=0.05)]
+    # $2 of legs needs $0.10 of room for fees.
+    pipeline, _, rows, venue = _pipeline(tmp_path, _config(enable_arbitrage=True), legs=legs, cash=2.04)
+
+    await pipeline.tick()
+
+    assert venue.fills == []
+    assert _rejections(rows) == ["insufficient_cash"]

@@ -12,6 +12,7 @@ import time
 from dataclasses import dataclass
 from typing import Optional, Dict, Any, Callable, List
 
+from core.fees import FeeSchedule
 from core.models import MarketData, Position, PRICE_FLOOR, PRICE_CEILING
 from core.trading_config import TradingConfig
 from trading.venue import LimitOrder, MarketRef, Venue, normalize_side, side_price, whole_cent_shares
@@ -87,6 +88,7 @@ class TradeExecutor:
         log_func: Callable,
         condition_id: Optional[str] = None,
         slug: Optional[str] = None,
+        fee_schedule: Optional[FeeSchedule] = None,
     ) -> "bool | LimitOrder":
         """Buy *bet_amount* of *side* on the active venue.
 
@@ -98,6 +100,7 @@ class TradeExecutor:
         market = MarketRef(
             yes_token_id=str(token_id), no_token_id=no_token_id or None,
             condition_id=condition_id or None, slug=slug or None,
+            fee_schedule=fee_schedule,
         )
         execution_side = normalize_side(side)
         try:
@@ -327,6 +330,7 @@ class TradeExecutor:
             log_func=log_func,
             condition_id=getattr(market, "condition_id", None),
             slug=getattr(market, "slug", None),
+            fee_schedule=getattr(market, "fee_schedule", None),
         )
         if not executed:
             return None

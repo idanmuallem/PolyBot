@@ -6,8 +6,11 @@ the network (spec #12); these pin the live behaviour moved out of the
 executor.
 """
 
+from dataclasses import replace
+
 import pytest
 
+from core.fees import FeeSchedule
 from trading.venue import LimitOrder, MarketRef
 
 BTC = MarketRef(yes_token_id="btc-yes", no_token_id="btc-no", condition_id="0xbtc", slug="btc-100k")
@@ -376,24 +379,14 @@ def test_from_config_failing_to_derive_credentials_is_a_clear_error(monkeypatch)
         clob_venue.ClobVenue.from_config(config)
 
 
-def test_fill_fee_applies_the_clob_fee_rate_to_the_filled_shares():
-    client = StubClobClient()
-    client.get_fee_rate_bps = lambda token_id: 200
-    venue = _venue(client)
+@pytest.mark.parametrize("schedule, fee", [
+    (FeeSchedule(0.0), 0.0),
+    (FeeSchedule(0.05), 1.25),
+    (None, 0.75),  # unknown: rate 0.03 assumed
+])
+def test_fill_fee_applies_the_markets_fee_schedule_to_the_filled_shares(schedule, fee):
+    venue = _venue(StubClobClient())
 
-    order = venue.place_limit_buy(BTC, "YES", 10.0, limit_price=0.40)
+    order = venue.place_limit_buy(replace(BTC, fee_schedule=schedule), "YES", 50.0, limit_price=0.50)
 
-    assert venue.fill_fee(order, 25.0) == pytest.approx(0.20)
-
-
-def test_fill_fee_is_zero_when_the_fee_rate_cannot_be_read():
-    def down(token_id):
-        raise RuntimeError("fee-rate endpoint down")
-
-    client = StubClobClient()
-    client.get_fee_rate_bps = down
-    venue = _venue(client)
-
-    order = venue.place_limit_buy(BTC, "YES", 10.0, limit_price=0.40)
-
-    assert venue.fill_fee(order, 25.0) == 0.0
+    assert venue.fill_fee(order, 100.0) == pytest.approx(fee)

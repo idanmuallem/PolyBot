@@ -1,5 +1,6 @@
 import pytest
 
+from core.fees import FeeSchedule
 from core.trading_config import TradingConfig
 from trading.strategies.base import StrategySignal
 from trading.strategies.event_sum import EventSumStrategy
@@ -351,3 +352,14 @@ async def test_crypto_match_checks_slug_too():
 
     group_order = list(dict.fromkeys(s.group_id for s in signals))
     assert group_order == ["event_sum:crypto_slug", "event_sum:gen"]
+
+
+@pytest.mark.asyncio
+async def test_legs_carry_their_markets_fee_schedule():
+    markets = [_market("tokA", 0.30), _market("tokB", 0.25), _market("tokC", 0.30)]
+    for market in markets:
+        market.update(feesEnabled=True, feeSchedule={"rate": 0.05, "exponent": 1})
+
+    signals = await _strategy().scan([_event(markets=markets)])
+
+    assert [s.market.fee_schedule for s in signals] == [FeeSchedule(0.05)] * 3

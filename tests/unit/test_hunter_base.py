@@ -2,6 +2,9 @@ import json
 import time
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from core.fees import FeeSchedule
 from hunters.parsers import extract_crypto_strike
 
 
@@ -187,3 +190,18 @@ def test_add_to_cooldown():
     scanner = PolymarketScannerHunter(bridge=bridge, executor=executor, config=config)
     scanner.add_to_cooldown("new_tok")
     assert "new_tok" in scanner.seen_markets
+
+
+@pytest.mark.parametrize("gamma_fields, schedule", [
+    ({"feesEnabled": True, "feeSchedule": {"rate": 0.01, "exponent": 1, "takerOnly": True}}, FeeSchedule(0.01)),
+    ({"feesEnabled": False, "feeSchedule": {"rate": 0.05, "exponent": 1}}, FeeSchedule(0.0)),
+    ({}, None),  # unknown
+])
+def test_scan_carries_the_markets_fee_schedule(gamma_fields, schedule):
+    event = _event()
+    event["markets"][0].update(gamma_fields)
+
+    with patch("hunters.base.crequests.get", side_effect=[_resp([event]), _resp([])]):
+        result = _TestHunter().hunt()
+
+    assert result.fee_schedule == schedule
