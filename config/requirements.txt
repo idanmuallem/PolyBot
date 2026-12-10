@@ -11,4 +11,5 @@ requests==2.32.5
 py_builder_signing_sdk==0.0.2
 py_order_utils==0.3.2
 ccxt==4.4.62
-polymarket-paper-trader>=0.1.8
+# Exact pin: PaperVenue relies on this version's fees and fill-and-kill limit orders.
+polymarket-paper-trader==0.1.8
