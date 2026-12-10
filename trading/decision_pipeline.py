@@ -1157,8 +1157,8 @@ class SequentialTradingPipeline:
         cancel_rows = lambda level, asset_type, token_id, payload: self.log_func(  # noqa: E731
             level, asset_type, token_id, {"reason": reason, **payload},
         )
-        # An acknowledged cancel isn't repeated: the venue would answer that
-        # there is nothing left to cancel.
+        # An acknowledged cancel isn't repeated: a venue may refuse to cancel
+        # twice.
         cancelled = h.order_cancelled or venue.cancel_limit_order(order, log_func=cancel_rows)
         filled = venue.poll_limit_orders([order]).get(order.id)
         if filled is None:

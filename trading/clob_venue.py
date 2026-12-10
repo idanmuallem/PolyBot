@@ -285,11 +285,7 @@ class ClobVenue:
         for one round-trip per order per poll."""
         filled: Dict[Any, float] = {}
         for order in orders:
-            try:
-                status = self.client.get_order(order.id)
-            except Exception as exc:
-                logger.warning(f"get_order failed for {order.id}: {exc}")
-                continue
+            status = self._read_order(order.id)
             keys = ("size_matched", "matched_size", "sizeMatched", "filled_size", "filledSize")
             # A status without a matched size (an error body) is unread, not zero.
             if isinstance(status, dict) and any(status.get(k) is not None for k in keys):
@@ -305,7 +301,7 @@ class ClobVenue:
     def cancel_limit_order(self, order: LimitOrder, log_func: Optional[Callable] = None) -> bool:
         """Cancel a resting order. When the call fails or the CLOB answers
         that it did not cancel it (not_canceled), the order's status decides:
-        True if the CLOB had already cancelled it itself (its market
+        True if it is already cancelled (by the exchange when its market
         resolved, say), False otherwise or when the status can't be read.
         CANCEL (with the CLOB's response) or CANCEL-ERROR rows go to
         log_func, keyed by order id."""
@@ -333,16 +329,20 @@ class ClobVenue:
 
     # -- internals ----------------------------------------------------------
 
-    def _already_cancelled(self, order: LimitOrder) -> bool:
+    def _read_order(self, order_id: Any) -> Any:
+        """The CLOB's record of one order, or None if reading it raised."""
         try:
-            status = self.client.get_order(order.id)
+            return self.client.get_order(order_id)
         except Exception as exc:
-            logger.warning(f"get_order failed for {order.id}: {exc}")
+            logger.warning(f"get_order failed for {order_id}: {exc}")
+            return None
+
+    def _already_cancelled(self, order: LimitOrder) -> bool:
+        record = self._read_order(order.id)
+        if not isinstance(record, dict):
             return False
-        if not isinstance(status, dict):
-            return False
-        name = str(status.get("status") or "").upper().removeprefix("ORDER_STATUS_")
-        return name in _CANCELLED_STATUSES
+        status = str(record.get("status") or "").upper().removeprefix("ORDER_STATUS_")
+        return status in _CANCELLED_STATUSES
 
     def _submit_order(self, token_id: str, price: float, side: str, size: float) -> Any:
         """Post one limit order; the CLOB's response, or None if posting raised."""

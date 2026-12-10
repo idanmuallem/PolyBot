@@ -167,14 +167,17 @@ async def test_a_sell_the_exchange_cancelled_is_settled_at_its_matched_size(tmp_
     assert order_id not in [o.order_id for o in ctx.ledger.sell_orders()]
 
 
-def test_raising_cash_waits_for_a_resting_sell(tmp_path):
-    pipeline, ctx, _, live, _ = _holding_10_shares_in_profit(tmp_path)
+@pytest.mark.parametrize("age", [timedelta(0), SELL_GRACE + timedelta(seconds=1)])
+def test_raising_cash_waits_for_a_resting_sell(tmp_path, age):
+    """Just past the grace period too: the next tick has yet to try its cancel."""
+    pipeline, ctx, _, live, clock = _holding_10_shares_in_profit(tmp_path)
     eth = MarketRef(yes_token_id="eth-yes", condition_id="0xeth", slug="eth")
     live.list_market(eth, yes_price=0.50)
     live.buy(eth, "YES", 5.0)
     pipeline.venue = live
 
     assert ctx.portfolio_manager.free_up_capital(1000.0, lambda *a: None) is False
+    clock.now += age
     assert ctx.portfolio_manager.free_up_capital(1000.0, lambda *a: None) is False
 
     assert len(live.resting_order_ids()) == 1
@@ -188,6 +191,7 @@ async def test_a_stuck_sell_does_not_block_raising_cash_elsewhere(tmp_path):
     live.fail_cancels()
     clock.pass_grace()
     await pipeline.tick()  # its cancel is refused: still followed
+    clock.pass_grace()
     eth = MarketRef(yes_token_id="eth-yes", condition_id="0xeth", slug="eth")
     live.list_market(eth, yes_price=0.50)
     live.buy(eth, "YES", 5.0)

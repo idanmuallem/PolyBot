@@ -311,10 +311,12 @@ class Venue(Protocol):
         can't be read is left out (unknown is not zero)."""
 
     def cancel_limit_order(self, order: LimitOrder, log_func: Optional[Callable] = None) -> bool:
-        """Cancel a still-pending order. True when the order is off the book
-        with its remainder cancelled, so what it reads as filled from now on
-        is final: this call cancelled it, or the venue says it had cancelled
-        it on its own (live: the market resolved). False otherwise."""
+        """Cancel a still-pending order. True means its remainder is
+        cancelled, so what it reads as filled from now on is final: this call
+        did it, or the venue reports it already done (live: by the exchange
+        when the market resolved, or by an earlier call of ours). False
+        otherwise, including a repeat call where the venue keeps no such
+        record (paper)."""
 
     def fill_fee(self, order: LimitOrder, shares: float) -> float:
         """Fees in USD on the *shares* a limit order filled, on top of

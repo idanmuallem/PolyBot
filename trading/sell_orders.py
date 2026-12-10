@@ -18,6 +18,9 @@ from trading.venue import SHARE_TOLERANCE, LimitOrder, order_is_done
 # whatever matched. The position is then free to be sold again, at the price
 # of that tick.
 SELL_GRACE = timedelta(minutes=5)
+# A sell order still followed at this age is stuck: its cancel was refused or
+# its fill is unreadable. Well past SELL_GRACE, so a tick has tried both.
+SELL_STUCK_AFTER = 2 * SELL_GRACE
 
 SOLD = "sold"
 RESTING = "resting"
@@ -33,10 +36,9 @@ def _age(order, now: datetime) -> timedelta:
 
 
 def awaiting_cash(order, now: datetime) -> bool:
-    """Whether a followed sell order's cash is still expected. One that has
-    outlived SELL_GRACE couldn't be settled (cancel refused, fill unreadable):
-    it is stuck, and nothing should wait for it."""
-    return _age(order, now) < SELL_GRACE
+    """Whether a followed sell order's cash is still expected. A stuck one's
+    isn't, and nothing should wait for it."""
+    return _age(order, now) < SELL_STUCK_AFTER
 
 
 def sell(
@@ -87,7 +89,7 @@ def settle(venue, ledger, order, now: datetime, log_func: Callable) -> Optional[
         if _age(order, now) < SELL_GRACE:
             return None
         cancelled = venue.cancel_limit_order(handle, log_func=log_func)
-        if cancelled:  # not repeated: the venue would answer there's nothing to cancel
+        if cancelled:  # not repeated: a venue may refuse to cancel twice
             ledger.mark_sell_order_cancelled(order)
         filled = venue.poll_limit_orders([handle]).get(handle.id)
 
