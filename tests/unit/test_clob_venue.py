@@ -374,3 +374,26 @@ def test_from_config_failing_to_derive_credentials_is_a_clear_error(monkeypatch)
 
     with pytest.raises(clob_venue.ClobUnavailable, match="credentials"):
         clob_venue.ClobVenue.from_config(config)
+
+
+def test_fill_fee_applies_the_clob_fee_rate_to_the_filled_shares():
+    client = StubClobClient()
+    client.get_fee_rate_bps = lambda token_id: 200
+    venue = _venue(client)
+
+    order = venue.place_limit_buy(BTC, "YES", 10.0, limit_price=0.40)
+
+    assert venue.fill_fee(order, 25.0) == pytest.approx(0.20)
+
+
+def test_fill_fee_is_zero_when_the_fee_rate_cannot_be_read():
+    def down(token_id):
+        raise RuntimeError("fee-rate endpoint down")
+
+    client = StubClobClient()
+    client.get_fee_rate_bps = down
+    venue = _venue(client)
+
+    order = venue.place_limit_buy(BTC, "YES", 10.0, limit_price=0.40)
+
+    assert venue.fill_fee(order, 25.0) == 0.0

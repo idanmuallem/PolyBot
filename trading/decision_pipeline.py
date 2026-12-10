@@ -328,9 +328,9 @@ class SequentialTradingPipeline:
         Whatever comes back is then re-verified against REAL fill data
         before anything is kept, since neither of the above guarantees a
         genuinely profitable complementary set:
-        - Group-level profit check: real per-share cost
-          (bet_amount_usd / shares actually filled) vs the guaranteed $1
-          payout, required to clear _MIN_ARBITRAGE_MARGIN. If it doesn't,
+        - Group-level profit check: what the filled shares cost (price,
+          plus the Venue's fees) vs the guaranteed $1 payout per set,
+          required to clear _MIN_ARBITRAGE_MARGIN. If it doesn't,
           everything bought is sold back — the strategy's own scan-time
           edge is a stale pre-execution estimate, not a guarantee.
         - Surplus trim: every leg is sized as a fixed DOLLAR amount, not a
@@ -432,6 +432,7 @@ class SequentialTradingPipeline:
         )
 
         fills: dict = dict(result.get("fills") or {})
+        fees: dict = dict(result.get("fees") or {})
         arb_sets = float(result.get("arb_sets", 0.0) or 0.0)
 
         # Every share that filled is a real entry, whatever happens to the
@@ -470,12 +471,10 @@ class SequentialTradingPipeline:
         # and every leg is sized as a FIXED DOLLAR AMOUNT
         # (signal.bet_amount_usd), not a fixed share count, so on the thin
         # order books typical of these long-shot outcome markets, the same
-        # dollar spend buys unequal share counts per leg. bet_amount_usd/
-        # filled_shares is the REAL, fee-and-slippage-inclusive cost per
-        # share (no separate estimate needed — it's what was actually
-        # spent for what was actually received), so this checks the thing
-        # that actually determines whether the trade is locked-in
-        # profitable, not a theoretical proxy for it.
+        # dollar spend buys unequal share counts per leg. A leg's cost is
+        # what its filled shares cost: the price (the spend the Account and
+        # Ledger record, filled shares x price) plus the Venue's fees on the
+        # fill. A partial fill leaves the rest of bet_amount_usd unspent.
         #
         # held_signals' cost is sunk — already spent whether or not this
         # top-up completes the basket — but still counts toward whether the
@@ -490,7 +489,7 @@ class SequentialTradingPipeline:
                 tid = self._leg_token_id(signal)
                 filled = fills.get(tid, 0.0)
                 if filled > 0:
-                    per_leg_unit_cost[tid] = float(signal.bet_amount_usd) / filled
+                    per_leg_unit_cost[tid] = float(signal.price) + fees.get(tid, 0.0) / filled
 
             held_unit_costs = [float(holding.entry_price) for _s, holding in held_legs]
 

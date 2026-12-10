@@ -216,7 +216,11 @@ class TradeExecutor:
             "surplus": surplus,
         })
 
-        return {"success": True, "arb_sets": arb_sets, "fills": fills, "unfilled": [], "surplus": surplus}
+        fees = {token_id: self.venue.fill_fee(order, fills[token_id]) for token_id, order in orders.items()}
+        return {
+            "success": True, "arb_sets": arb_sets, "fills": fills,
+            "unfilled": [], "surplus": surplus, "fees": fees,
+        }
 
     async def execute_arbitrage_group(
         self,
