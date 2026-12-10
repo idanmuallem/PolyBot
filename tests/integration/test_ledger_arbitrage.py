@@ -230,3 +230,22 @@ async def test_venue_fees_count_toward_the_basket_cost(tmp_path):
 
     assert {t["reason"] for t in ctx.ledger.transactions() if t["kind"] == "SELL"} == {"ARBITRAGE-UNWIND"}
     assert ctx.ledger.open_positions() == []
+
+
+@pytest.mark.asyncio
+async def test_held_leg_fees_count_toward_the_cost_of_completing_a_basket(tmp_path):
+    pipeline, ctx = _make_pipeline(tmp_path)
+    # tokA is known only from the Ledger, as after a restart.
+    ctx.ledger.record_entry(
+        token_id="tokA", condition_id="cond_tokA", side="YES", shares=3.0, price=0.48,
+        venue="paper", strategy="arbitrage", group_id=GROUP,
+    )
+    # $0.96 a set clears the margin on price alone; tokA's fee (rate 0.10 x
+    # 0.48 x 0.52, $0.025 a share) leaves less than the required $0.02.
+    signals = [_signal("tokA", 0.48, fee_rate=0.10), _signal("tokB", 0.48)]
+
+    await _run(pipeline, signals, {"tokB": 0.48})
+
+    sales = [(t["token_id"], t["reason"]) for t in ctx.ledger.transactions() if t["kind"] == "SELL"]
+    assert sales == [("tokB", "ARBITRAGE-UNWIND")]
+    assert [h.token_id for h in ctx.ledger.open_positions()] == ["tokA"]
