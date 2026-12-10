@@ -351,3 +351,16 @@ def test_a_limit_fill_pays_the_fee_and_reports_it(venue_and_exchange, rate, fee)
     assert shares == pytest.approx(100.0)
     assert venue.fill_fee(order, shares) == pytest.approx(fee)
     assert venue.cash() == pytest.approx(START_CASH - 50.0 - fee)
+
+
+def test_a_limit_buy_whose_fee_does_not_fit_in_cash_does_not_fill(venue_and_exchange):
+    venue, exchange = venue_and_exchange
+    market = _charging(0.05)
+    exchange.list_market(market, yes_price=0.50)
+
+    order = venue.place_limit_buy(market, "YES", START_CASH, limit_price=0.50)
+    if order is not None:
+        venue.poll_limit_orders([order])
+
+    assert venue.cash() == pytest.approx(START_CASH)
+    assert venue.open_positions() == []

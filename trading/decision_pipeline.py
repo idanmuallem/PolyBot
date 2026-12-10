@@ -8,6 +8,7 @@ Pipeline order per loop:
 """
 
 import asyncio
+import math
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -15,6 +16,7 @@ from typing import Optional
 
 from brains import get_brain_for_asset_type
 from brains.base import calculate_tte
+from core.fees import fee_schedule_or_assumed
 from core.models import PRICE_FLOOR, PRICE_CEILING, MarketData
 from core.wallet_context import WalletContext
 from core.polymarket_client import PolymarketClient
@@ -22,7 +24,7 @@ from trading.account import Account, Refused
 from trading.gate import Skip
 from trading.kelly import kelly_bet_size
 from trading.strategies import EventSumStrategy, Strategy
-from trading.venue import LimitOrder, MarketRef, PositionsUnavailable, whole_cent_shares
+from trading.venue import LimitOrder, MarketRef, PositionsUnavailable, most_fee_on_buy, whole_cent_shares
 from ui import data_manager
 
 
@@ -371,13 +373,20 @@ class SequentialTradingPipeline:
             return
 
         total_cost = sum(float(s.bet_amount_usd) for s in missing_signals)
+        # Cash has to cover the fees as well; budgets count the cost alone.
+        cash_needed = total_cost + sum(
+            most_fee_on_buy(
+                fee_schedule_or_assumed(s.market.fee_schedule, s.market.market_id), s.bet_amount_usd,
+            )
+            for s in missing_signals
+        )
         cash_balance = self.account.cash
 
         # Distinct reject reasons (Point 5): "can't afford it" (wallet cash)
         # vs "budget exhausted" (this strategy's own daily allocation) are
         # different failure modes worth telling apart in the log/analytics
         # layer, so they're no longer folded into one generic reason.
-        if total_cost > cash_balance:
+        if cash_needed > cash_balance:
             tagged_log("REJECTED", asset_type, group_id, {
                 "reason": "insufficient_cash",
                 "group_id": group_id,
@@ -843,9 +852,12 @@ class SequentialTradingPipeline:
             })
         desired_bet = budget.usd
 
+        # Cash has to cover the bet and its fee.
+        schedule = fee_schedule_or_assumed(candidate.market.fee_schedule, candidate.token_id)
+        cash_needed = desired_bet + most_fee_on_buy(schedule, desired_bet)
         available_cash = cash_balance
         freed_cash = 0.0
-        if available_cash < desired_bet:
+        if available_cash < cash_needed:
             # First pass: swap out positions with materially worse EV
             try:
                 freed_cash = float(self.portfolio_manager.optimize_for_candidate(
@@ -856,16 +868,20 @@ class SequentialTradingPipeline:
             available_cash += freed_cash
 
             # Second pass: if still short, sell weakest positions regardless of EV
-            if available_cash < desired_bet:
+            if available_cash < cash_needed:
                 try:
-                    self.portfolio_manager.free_up_capital(desired_bet, self.log_func)
+                    self.portfolio_manager.free_up_capital(cash_needed, self.log_func)
                 except Exception as exc:
                     print(f"[PIPELINE] free_up_capital failed: {exc}")
 
             # What the sales actually freed, as the Venue reports it.
             available_cash = self.account.refresh().cash
 
-        approved_bet = min(desired_bet, available_cash)
+        approved_bet = desired_bet
+        if available_cash < cash_needed:
+            # The most the cash covers with its fee, in whole cents.
+            affordable = available_cash / (1.0 + most_fee_on_buy(schedule, 1.0))
+            approved_bet = min(desired_bet, math.floor(affordable * 100.0) / 100.0)
         if approved_bet < self.safe_minimum:
             return self._reject("REJECTED", candidate, {
                 "market_name": candidate.question,

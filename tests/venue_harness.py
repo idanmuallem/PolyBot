@@ -110,9 +110,6 @@ class PmTraderMarketStub:
     def get_midpoint(self, token_id: str) -> float:
         return float(self._token_prices.get(token_id, 0.0))
 
-    def get_fee_rate(self, token_id: str) -> int:
-        raise AssertionError("PaperVenue must not read /fee-rate")
-
     def get_tick_size(self, token_id: str) -> float:
         return 0.01
 

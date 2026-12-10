@@ -25,6 +25,10 @@ class FeeSchedule:
     def per_share(self, price: float) -> float:
         return self.rate * (float(price) * (1.0 - float(price))) ** self.exponent
 
+    def cost_per_share(self, price: float) -> float:
+        """What buying one share at *price* costs: the price plus its fee."""
+        return float(price) + self.per_share(price)
+
     def fee(self, price: float, shares: float) -> float:
         """Fee in USD on *shares* filled at *price*."""
         return round(float(shares) * self.per_share(price), 5)

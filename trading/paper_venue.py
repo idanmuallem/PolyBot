@@ -244,6 +244,13 @@ class PaperVenue:
             log_placement_failed(log_func, market.token_for(side), "limit_order_placement_failed")
             return None
         outcome = normalize_side(side).lower()
+        token = market.token_for(side)
+        schedule = fee_schedule_or_assumed(market.fee_schedule, token)
+        # pm_trader would check cash for the price alone when it fills.
+        if float(usd) + most_fee_on_buy(schedule, usd) > self.cash():
+            logger.warning(f"[PAPER] Limit buy for {slug_or_id} {outcome}: not enough cash for ${usd} plus fee")
+            log_placement_failed(log_func, token, "limit_order_placement_failed")
+            return None
 
         try:
             order = self.engine.place_limit_order(
@@ -254,11 +261,9 @@ class PaperVenue:
             log_placement_failed(log_func, market.token_for(side), "limit_order_placement_failed")
             return None
 
-        token = market.token_for(side)
         # Recorded even if the order never fills: an unused mapping costs
         # nothing; only positions that exist are ever looked up through it.
         self._arbitrage_tokens.add(token)
-        schedule = fee_schedule_or_assumed(market.fee_schedule, token)
         self._remember_token(token, slug_or_id, outcome, schedule)
         logger.info(
             f"[PAPER] LIMIT BUY {outcome.upper()} ${float(usd):.2f} @ "

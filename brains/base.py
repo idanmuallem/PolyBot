@@ -132,8 +132,8 @@ class BaseBrain(ABC):
         price_no = max(1e-9, 1.0 - price_yes)
         fair_no = 1.0 - post_prob
         schedule = fee_schedule_or_assumed(market.fee_schedule, market.market_id)
-        cost_yes = price_yes + schedule.per_share(price_yes)
-        cost_no = price_no + schedule.per_share(price_no)
+        cost_yes = schedule.cost_per_share(price_yes)
+        cost_no = schedule.cost_per_share(price_no)
         ev_yes = (post_prob / cost_yes - 1.0) if cost_yes > 0 else -1.0
         ev_no = (fair_no / cost_no - 1.0) if cost_no > 0 else -1.0
 

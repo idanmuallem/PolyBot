@@ -42,13 +42,13 @@ def _btc_market(token="tok1", price=0.40, fee_rate=0.0):
     )
 
 
-def _leg(token_id, price=0.40):
+def _leg(token_id, price=0.40, fee_rate=0.0):
     market = MarketData(
         market_id=token_id, asset_type="Arbitrage::EventSum", strike_price=0.0,
         question=f"Outcome {token_id}?", market_name=f"Test Event - {token_id}",
         initial_price=price, volume=100_000.0, no_market_id=f"{token_id}_no",
         condition_id=f"cond_{token_id}", slug=f"slug-{token_id}",
-        fee_schedule=FeeSchedule(0.0),
+        fee_schedule=FeeSchedule(fee_rate),
     )
     return StrategySignal(
         market=market, side="YES", price=price, bet_amount_usd=1.0,
@@ -56,8 +56,8 @@ def _leg(token_id, price=0.40):
     )
 
 
-def _pipeline(tmp_path, config, markets=(), legs=(), clock=None):
-    venue = FakeVenue(cash=1000.0)
+def _pipeline(tmp_path, config, markets=(), legs=(), clock=None, cash=1000.0):
+    venue = FakeVenue(cash=cash)
     for market in markets:
         venue.list_market(MarketRef.from_market(market), market.initial_price)
     for leg in legs:
@@ -244,3 +244,30 @@ async def test_price_bounds_apply_to_the_market_price_not_the_cost(tmp_path):
     await _tick(pipeline, fair=0.99)
 
     assert len(venue.fills) == 1
+
+
+# -- cash has to cover the fee too --------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_bet_downsized_to_the_cash_leaves_room_for_the_fee(tmp_path):
+    market = _btc_market(fee_rate=0.05)
+    # The $3 bet fits in the cash, its fee does not.
+    pipeline, _, _, venue = _pipeline(tmp_path, _config(), markets=[market], cash=3.0)
+
+    await _tick(pipeline)
+
+    [(_, _, _, spent)] = venue.fills
+    assert spent == pytest.approx(2.85)  # 3.00 / 1.05, in whole cents
+    assert venue.cash() >= 0.0
+
+
+@pytest.mark.asyncio
+async def test_a_basket_whose_fees_do_not_fit_in_cash_is_not_placed(tmp_path):
+    legs = [_leg("tokA", fee_rate=0.05), _leg("tokB", fee_rate=0.05)]
+    # $2 of legs needs $0.10 of room for fees.
+    pipeline, _, rows, venue = _pipeline(tmp_path, _config(enable_arbitrage=True), legs=legs, cash=2.04)
+
+    await pipeline.tick()
+
+    assert venue.fills == []
+    assert _rejections(rows) == ["insufficient_cash"]

@@ -31,6 +31,7 @@ class TradeSignal:
     expected_value: float   # EV of the chosen side, computed off post_prob
     kelly_size: float       # raw Kelly fraction (edge/odds) for the chosen side, unclamped
     is_tradable: bool       # meets EV threshold and positive kelly
+    entry_cost: float       # entry_price plus the taker fee per share
 
     # Pricing diagnostics (see BaseBrain.evaluate() in brains/base.py) -
     # populated even when is_tradable is False, so callers can log why.
@@ -45,7 +46,6 @@ class TradeSignal:
     ev_yes: float = 0.0
     ev_no: float = 0.0
     entry_price: float = 0.0         # price of the chosen side (price_yes or 1 - price_yes)
-    entry_cost: float = 0.0          # entry_price plus the taker fee per share
 
 
 @dataclass
