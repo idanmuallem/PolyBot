@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime, timezone
 from unittest.mock import patch
 
@@ -6,6 +7,7 @@ from freezegun import freeze_time
 
 from brains.base import calculate_tte, BaseBrain
 from brains.crypto import HybridCryptoBrain
+from core.fees import FeeSchedule
 from core.models import MarketData
 
 
@@ -218,3 +220,25 @@ def test_raw_fair_value_preserved():
     assert signal.post_prob != pytest.approx(0.95)
     # wang_fair_value now equals post_prob (no separate pre-blend value).
     assert signal.wang_fair_value == pytest.approx(signal.post_prob)
+
+
+# ── evaluate: fees ────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("schedule, price_yes, fair, side, cost", [
+    (FeeSchedule(0.05), 0.50, 0.70, "YES", 0.5125),
+    (FeeSchedule(0.05), 0.60, 0.20, "NO", 0.412),   # 0.40 + 0.05 x 0.40 x 0.60
+    (FeeSchedule(0.0), 0.50, 0.70, "YES", 0.50),
+    (None, 0.50, 0.70, "YES", 0.5075),              # unknown: rate 0.03 assumed
+])
+def test_ev_and_kelly_use_the_price_plus_the_fee(schedule, price_yes, fair, side, cost):
+    market = replace(_make_market(price=price_yes), fee_schedule=schedule)
+
+    with patch.object(HybridCryptoBrain, "_calculate_probability", return_value=fair):
+        signal = HybridCryptoBrain().evaluate(market, 100_000.0, entry_k=1.0)
+
+    fair_side = fair if side == "YES" else 1.0 - fair
+    assert signal.side == side
+    assert signal.expected_value == pytest.approx(fair_side / cost - 1.0)
+    assert signal.kelly_size == pytest.approx((fair_side - cost) / (1.0 - cost))
+    assert signal.entry_cost == pytest.approx(cost)
+    assert signal.entry_price == pytest.approx(price_yes if side == "YES" else 1.0 - price_yes)

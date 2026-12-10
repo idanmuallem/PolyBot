@@ -71,10 +71,10 @@ def _pipeline(tmp_path, config, markets=(), legs=(), clock=None):
     return pipeline, ctx, rows, venue
 
 
-async def _tick(pipeline):
-    # The brain sees a 0.70 fair value for a market priced 0.40: EV clears
-    # min_ev and Kelly sizes far past the $3 max-bet ceiling.
-    with patch("brains.crypto.HybridCryptoBrain._calculate_probability", return_value=0.70):
+async def _tick(pipeline, fair=0.70):
+    # By default the brain sees a 0.70 fair value for a market priced 0.40:
+    # EV clears min_ev and Kelly sizes far past the $3 max-bet ceiling.
+    with patch("brains.crypto.HybridCryptoBrain._calculate_probability", return_value=fair):
         await pipeline.tick()
 
 
@@ -204,3 +204,43 @@ async def test_a_model_entry_pays_its_markets_fee(tmp_path):
 
     # $3 at $0.40 is 7.5 shares; the fee is 7.5 x 0.05 x 0.40 x 0.60 = $0.09.
     assert venue.cash() == pytest.approx(1000.0 - 3.0 - 0.09)
+
+
+# -- the fee is part of what a share costs (#51) ------------------------------
+# At price 0.40 and rate 0.05 a share costs 0.40 + 0.05 x 0.40 x 0.60 = 0.412.
+
+@pytest.mark.parametrize("fee_rate, trades", [(0.0, 1), (0.05, 0)])
+@pytest.mark.asyncio
+async def test_an_edge_smaller_than_the_fee_is_not_traded(tmp_path, fee_rate, trades):
+    market = _btc_market(fee_rate=fee_rate)
+    pipeline, _, _, venue = _pipeline(tmp_path, _config(), markets=[market])
+
+    await _tick(pipeline, fair=0.53)  # EV 0.325 on the price, 0.286 with the fee (min 0.30)
+
+    assert len(venue.fills) == trades
+
+
+@pytest.mark.parametrize("fee_rate, bet", [
+    (0.0, 2.0),                          # 0.25 x 16 x (0.70 - 0.40) / 0.60
+    (0.05, 4.0 * 0.288 / 0.588),         # 0.25 x 16 x (0.70 - 0.412) / (1 - 0.412)
+])
+@pytest.mark.asyncio
+async def test_kelly_sizes_on_the_fee_inclusive_cost(tmp_path, fee_rate, bet):
+    market = _btc_market(fee_rate=fee_rate)
+    config = _config(bankroll_usd=16.0, kelly_fraction=0.25)
+    pipeline, _, _, venue = _pipeline(tmp_path, config, markets=[market])
+
+    await _tick(pipeline)
+
+    [(_, _, _, spent)] = venue.fills
+    assert spent == pytest.approx(bet)
+
+
+@pytest.mark.asyncio
+async def test_price_bounds_apply_to_the_market_price_not_the_cost(tmp_path):
+    market = _btc_market(price=0.80, fee_rate=0.05)  # costs 0.808, past PRICE_CEILING
+    pipeline, _, _, venue = _pipeline(tmp_path, _config(min_ev=0.10), markets=[market])
+
+    await _tick(pipeline, fair=0.99)
+
+    assert len(venue.fills) == 1

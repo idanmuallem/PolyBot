@@ -730,16 +730,14 @@ class SequentialTradingPipeline:
         entry_price = float(signal.entry_price)
 
         # Kelly sizing (trading/kelly.py): kelly_optimal = edge/odds for
-        # whichever side was actually picked — YES odds are (1 - price), NO
-        # odds are the complementary YES price — scaled by model confidence
-        # and kelly_fraction (quarter-Kelly by default). The max-bet ceiling
-        # and daily budget are applied by Account.reserve() at the risk stage.
-        if side == "YES":
-            kelly_edge = float(post_prob) - price_yes
-            kelly_odds = 1.0 - price_yes
-        else:
-            kelly_edge = fair_no - price_no
-            kelly_odds = price_yes  # == 1 - price_no
+        # whichever side was actually picked, on its cost per share (price
+        # plus fee) — edge is fair - cost, odds are 1 - cost — scaled by
+        # model confidence and kelly_fraction (quarter-Kelly by default).
+        # The max-bet ceiling and daily budget are applied by
+        # Account.reserve() at the risk stage.
+        fair_side = float(post_prob) if side == "YES" else fair_no
+        kelly_edge = fair_side - float(signal.entry_cost)
+        kelly_odds = 1.0 - float(signal.entry_cost)
 
         kelly_raw_fraction = signal.kelly_size
         kelly_bet_usd = kelly_bet_size(

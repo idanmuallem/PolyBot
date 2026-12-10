@@ -45,6 +45,7 @@ class TradeSignal:
     ev_yes: float = 0.0
     ev_no: float = 0.0
     entry_price: float = 0.0         # price of the chosen side (price_yes or 1 - price_yes)
+    entry_cost: float = 0.0          # entry_price plus the taker fee per share
 
 
 @dataclass

@@ -8,6 +8,7 @@ from abc import ABC, abstractmethod
 import re
 from datetime import datetime, timezone
 from brains.pricing_engine import market_anchored_shrink
+from core.fees import fee_schedule_or_assumed
 from core.trading_config import (
     DEFAULT_MIN_EV,
     DEFAULT_ENTRY_K,
@@ -114,6 +115,10 @@ class BaseBrain(ABC):
         market-anchored form, brain == market yields post == market (zero
         edge), so the model only moves price when it genuinely diverges.
         model_weight is subsumed by entry_k and is no longer a parameter.
+
+        EV and Kelly judge each side on what a share costs: its price plus
+        the market's taker fee on it (core/fees.py), assumed even where a
+        resting Live run order would pay none.
         """
         pre_prob = self.get_raw_probability(market, live_truth)
         market_price = float(market.initial_price) if market.initial_price > 0 else 0.5
@@ -126,17 +131,20 @@ class BaseBrain(ABC):
         price_yes = market_price
         price_no = max(1e-9, 1.0 - price_yes)
         fair_no = 1.0 - post_prob
-        ev_yes = (post_prob / price_yes - 1.0) if price_yes > 0 else -1.0
-        ev_no = (fair_no / price_no - 1.0) if price_no > 0 else -1.0
+        schedule = fee_schedule_or_assumed(market.fee_schedule, market.market_id)
+        cost_yes = price_yes + schedule.per_share(price_yes)
+        cost_no = price_no + schedule.per_share(price_no)
+        ev_yes = (post_prob / cost_yes - 1.0) if cost_yes > 0 else -1.0
+        ev_no = (fair_no / cost_no - 1.0) if cost_no > 0 else -1.0
 
         side = "YES" if ev_yes >= ev_no else "NO"
         expected_value = ev_yes if side == "YES" else ev_no
         entry_price = price_yes if side == "YES" else price_no
+        entry_cost = cost_yes if side == "YES" else cost_no
 
         kelly_size = max(
             0.0,
-            self._calculate_kelly(post_prob, price_yes) if side == "YES"
-            else self._calculate_kelly(fair_no, price_no),
+            self._calculate_kelly(post_prob if side == "YES" else fair_no, entry_cost),
         )
 
         is_tradable = expected_value >= min_ev and kelly_size > 0.0
@@ -159,6 +167,7 @@ class BaseBrain(ABC):
             ev_yes=ev_yes,
             ev_no=ev_no,
             entry_price=entry_price,
+            entry_cost=entry_cost,
         )
 
     @staticmethod
