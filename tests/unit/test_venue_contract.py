@@ -302,3 +302,17 @@ def test_unavailable_positions_never_hide_a_holding_behind_an_empty_read(venue_a
 
     with pytest.raises(PositionsUnavailable):
         venue.open_positions()
+
+
+@pytest.mark.parametrize("fee_bps, expected_fee", [(0, 0.0), (200, 0.20)])
+def test_fill_fee_applies_the_fee_rate_to_the_filled_shares(venue_and_exchange, fee_bps, expected_fee):
+    venue, exchange = venue_and_exchange
+    exchange.list_market(BTC, yes_price=0.40)
+    exchange.charge_fees(fee_bps)
+
+    order = venue.place_limit_buy(BTC, "YES", 10.0, limit_price=0.40)
+    shares = venue.poll_limit_orders([order])[order.id]
+
+    # 200 bps x min(p, 1 - p) = $0.008 a share, on 25 shares.
+    assert shares == pytest.approx(25.0)
+    assert venue.fill_fee(order, shares) == pytest.approx(expected_fee)

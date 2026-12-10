@@ -194,6 +194,12 @@ def whole_cent_shares(usd: float, price: Optional[float]) -> Optional[float]:
     return math.floor((float(usd) / float(price)) * 100.0) / 100.0
 
 
+def taker_fee(rate_bps: float, price: float, shares: float) -> float:
+    """Polymarket's fee in USD on *shares* filled at *price*. The one fee
+    formula, so every venue's fill_fee() agrees."""
+    return (float(rate_bps) / 10_000) * min(float(price), 1.0 - float(price)) * float(shares)
+
+
 def log_paper_buy(
     log_func: Optional[Callable], token_id: str, side: str, usd: float, price: Optional[float],
 ) -> None:
@@ -279,6 +285,11 @@ class Venue(Protocol):
 
     def cancel_limit_order(self, order: LimitOrder, log_func: Optional[Callable] = None) -> bool:
         """Cancel a still-pending order. False if it wasn't pending."""
+
+    def fill_fee(self, order: LimitOrder, shares: float) -> float:
+        """Fees in USD on the *shares* a limit order filled, on top of
+        their price: taker_fee() at the order's limit price with the
+        venue's fee rate for the token. 0.0 if the rate can't be read."""
 
     def resolve_closed_markets(
         self,

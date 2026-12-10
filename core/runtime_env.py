@@ -112,11 +112,9 @@ def restore_wallet_state(ctx: WalletContext) -> dict:
 
     # Config-derived default trading mode — seeds engine_control (read by
     # the engine process) only if no row exists yet (never overwrites an
-    # operator's own choice on restart), and seeds this process's own
-    # bridge.live_trading the same way the dashboard's toggle widget did
-    # before the split (its `value=` argument only matters on first render).
-    initial_live = ctx.config.is_live_run
-    data_manager.seed_live_trading_requested_if_absent(ctx.db_path, initial_live)
-    ctx.bridge.live_trading = initial_live
+    # operator's own choice on restart). This process's bridge.live_trading,
+    # which the dashboard's toggle shows, is the recorded selection.
+    data_manager.seed_live_trading_requested_if_absent(ctx.db_path, ctx.config.is_live_run)
+    ctx.bridge.live_trading = data_manager.read_live_trading_requested(ctx.db_path)
 
     return restored

@@ -26,7 +26,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from core.models import Position
 from trading.venue import (
     FillReasons, LimitOrder, MarketRef, PositionsUnavailable, Resolution, log_paper_buy, log_paper_sell,
-    log_placement_failed, normalize_side, report_resolution,
+    log_placement_failed, normalize_side, report_resolution, taker_fee,
 )
 
 logger = logging.getLogger(__name__)
@@ -278,6 +278,17 @@ class PaperVenue:
         except Exception as exc:
             logger.warning(f"[PAPER] Cancel failed for limit order {order.id}: {exc}")
             return False
+
+    def fill_fee(self, order: LimitOrder, shares: float) -> float:
+        """From the fee rate, not pm_trader's trade record: pm_trader
+        applies the rate to the dollars spent, which would let Dry run keep
+        a basket Live run unwinds."""
+        try:
+            rate_bps = self.engine.api.get_fee_rate(order.token_id)
+            return taker_fee(rate_bps, order.details["limit_price"], shares)
+        except Exception as exc:
+            logger.warning(f"[PAPER] Fee rate read failed for {order.token_id}: {exc}")
+            return 0.0
 
     def resolve_closed_markets(
         self,

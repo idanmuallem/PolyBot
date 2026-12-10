@@ -188,3 +188,43 @@ async def test_basket_filled_after_switching_live_is_tagged_live(tmp_path):
 
     assert {t["venue"] for t in ctx.ledger.transactions()} == {"live"}
     assert ctx.ledger.open_positions(venue="paper") == []
+
+
+@pytest.mark.asyncio
+async def test_partly_filled_basket_that_clears_the_margin_on_actual_cost_is_kept(tmp_path):
+    pipeline, ctx = _make_pipeline(tmp_path)
+    signals = [_signal("tokA", 0.40), _signal("tokB", 0.40)]
+    # Only 1 share of tokA is on offer: $0.40 of its $1 bet is spent.
+    pipeline.venues["paper"].limit_depth(MarketRef.from_market(signals[0].market), "YES", 1.0)
+
+    await _run(pipeline, signals, {"tokA": 0.40, "tokB": 0.40})
+
+    held = {h.token_id: h.shares for h in ctx.ledger.open_positions()}
+    assert held == {"tokA": pytest.approx(1.0), "tokB": pytest.approx(1.0)}
+    sales = [(t["token_id"], t["shares"], t["reason"]) for t in ctx.ledger.transactions() if t["kind"] == "SELL"]
+    assert sales == [("tokB", 1.5, "ARBITRAGE-TRIM")]
+
+
+@pytest.mark.asyncio
+async def test_partly_filled_basket_that_misses_the_margin_on_actual_cost_is_unwound(tmp_path):
+    pipeline, ctx = _make_pipeline(tmp_path)
+    signals = [_signal("tokA", 0.50), _signal("tokB", 0.50)]
+    pipeline.venues["paper"].limit_depth(MarketRef.from_market(signals[0].market), "YES", 1.0)
+
+    await _run(pipeline, signals, {"tokA": 0.50, "tokB": 0.50})
+
+    assert {t["reason"] for t in ctx.ledger.transactions() if t["kind"] == "SELL"} == {"ARBITRAGE-UNWIND"}
+    assert ctx.ledger.open_positions() == []
+
+
+@pytest.mark.asyncio
+async def test_venue_fees_count_toward_the_basket_cost(tmp_path):
+    pipeline, ctx = _make_pipeline(tmp_path)
+    # $0.96 a set clears the margin on price alone; the fees (500 bps x
+    # min(p, 1 - p) a share, $0.048 a set) take it past $1.
+    pipeline.venues["paper"].charge_fees(500)
+
+    await _run(pipeline, [_signal("tokA", 0.48), _signal("tokB", 0.48)], {"tokA": 0.48, "tokB": 0.48})
+
+    assert {t["reason"] for t in ctx.ledger.transactions() if t["kind"] == "SELL"} == {"ARBITRAGE-UNWIND"}
+    assert ctx.ledger.open_positions() == []

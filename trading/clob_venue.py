@@ -20,7 +20,8 @@ from eth_utils import to_checksum_address
 
 from core.models import Position
 from trading.venue import (
-    FillReasons, LimitOrder, MarketRef, PositionsUnavailable, log_placement_failed, normalize_side, whole_cent_shares,
+    FillReasons, LimitOrder, MarketRef, PositionsUnavailable, log_placement_failed, normalize_side, taker_fee,
+    whole_cent_shares,
 )
 
 try:
@@ -265,7 +266,7 @@ class ClobVenue:
             logger.warning(f"[LIVE] Limit buy for {token_id} not accepted: {order_resp}")
             log_placement_failed(log_func, token_id, "order_placement_failed", response=order_resp)
             return None
-        return LimitOrder(id=order_id, token_id=token_id)
+        return LimitOrder(id=order_id, token_id=token_id, details={"limit_price": float(limit_price)})
 
     def poll_limit_orders(self, orders: Sequence[LimitOrder]) -> Dict[Any, float]:
         """Shares matched so far per order (the CLOB's size_matched). An
@@ -284,6 +285,16 @@ class ClobVenue:
                     status, "size_matched", "matched_size", "sizeMatched", "filled_size", "filledSize",
                 )
         return filled
+
+    def fill_fee(self, order: LimitOrder, shares: float) -> float:
+        """The CLOB's order status carries no fee amount, so this applies
+        the token's fee rate, the one signed into the order."""
+        try:
+            rate_bps = self.client.get_fee_rate_bps(order.token_id)
+            return taker_fee(rate_bps, order.details["limit_price"], shares)
+        except Exception as exc:
+            logger.warning(f"[LIVE] Fee rate read failed for {order.token_id}: {exc}")
+            return 0.0
 
     def cancel_limit_order(self, order: LimitOrder, log_func: Optional[Callable] = None) -> bool:
         """Cancel a resting order. False when the call failed or the CLOB

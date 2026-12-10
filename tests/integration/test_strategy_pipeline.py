@@ -538,12 +538,11 @@ async def _run_group(pipeline, signals, arb_result):
 
 @pytest.mark.asyncio
 async def test_arbitrage_rejects_group_not_profitable_after_real_fills():
-    """Theoretical scan-time edge (2 legs at $0.49 = $0.98, ~2% before
-    fees) can still lose money once real fills are worse than requested —
-    here each $1 leg only received 1.8 shares (real cost ~$0.556/share)
-    instead of the ~2.04 shares $1/$0.49 implies, for a real -$0.20 net."""
+    """2 legs at $0.50/$0.49: the filled shares cost $0.99 per set, under
+    the $1 payout but short of the minimum margin, so the group is sold
+    back."""
     pipeline, bridge, log_calls = _make_pipeline(balance=100.0)
-    signals = [_signal("tokA", 0.49), _signal("tokB", 0.49)]
+    signals = [_signal("tokA", 0.50), _signal("tokB", 0.49)]
 
     arb_result = {
         "success": True, "arb_sets": 1.8,
