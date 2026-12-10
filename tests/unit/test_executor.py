@@ -659,3 +659,24 @@ def test_shares_are_whole_cents_never_over_budget():
     assert whole_cent_shares(1.0, 0.3) == 3.33
     assert whole_cent_shares(3.0, 0.6) == 5.0
     assert whole_cent_shares(1.0, 0) is None
+
+
+def test_every_market_field_reaches_the_venue():
+    from dataclasses import astuple, replace
+    from core.fees import FeeSchedule
+    from trading.venue import MarketRef
+    venue = _listed_venue()
+    bought = []
+    venue.buy = lambda market, *a, **kw: bought.append(market) or True
+    market = replace(_valid_market(), condition_id="cond1", slug="btc-100k",
+                     fee_schedule=FeeSchedule(0.05))
+
+    _make_executor(venue=venue).evaluate_and_execute(
+        market=market, fair_value=0.75, ev=0.50, current_poly_price=0.50,
+        bet_amount_usd=2.0, side="YES", log_func=lambda *a, **kw: None,
+    )
+
+    # astuple, because MarketRef equality ignores the fee schedule.
+    assert [astuple(m) for m in bought] == [
+        astuple(MarketRef("tok1", "tok1_no", "cond1", "btc-100k", FeeSchedule(0.05))),
+    ]

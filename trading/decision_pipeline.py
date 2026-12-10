@@ -331,7 +331,8 @@ class SequentialTradingPipeline:
         before anything is kept, since neither of the above guarantees a
         genuinely profitable complementary set:
         - Group-level profit check: what the filled shares cost (price,
-          plus the Venue's fees) vs the guaranteed $1 payout per set,
+          plus fees, on held and newly bought legs alike) vs the guaranteed
+          $1 payout per set,
           required to clear _MIN_ARBITRAGE_MARGIN. If it doesn't,
           everything bought is sold back — the strategy's own scan-time
           edge is a stale pre-execution estimate, not a guarantee.
@@ -501,7 +502,14 @@ class SequentialTradingPipeline:
                 if filled > 0:
                     per_leg_unit_cost[tid] = float(signal.price) + fees.get(tid, 0.0) / filled
 
-            held_unit_costs = [float(holding.entry_price) for _s, holding in held_legs]
+            # The Ledger records no fees, so a held leg's is recomputed from
+            # its entry price and its market's current schedule (approximate
+            # if the schedule changed since the entry).
+            held_unit_costs = [
+                fee_schedule_or_assumed(s.market.fee_schedule, s.market.market_id)
+                .cost_per_share(holding.entry_price)
+                for s, holding in held_legs
+            ]
 
             guaranteed_payout = arb_sets * 1.0
             guaranteed_cost = (
