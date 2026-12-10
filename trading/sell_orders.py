@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
 
 from trading.venue import SHARE_TOLERANCE, LimitOrder, SellFill
@@ -19,6 +20,10 @@ from trading.venue import SHARE_TOLERANCE, LimitOrder, SellFill
 # out; any other exit would rather try again on a later tick.
 _STOP_LOSS_SLIPPAGE = 0.10
 _SLIPPAGE = 0.03
+
+# A sell order still unread at this age is stuck: it is still followed, but
+# raising cash stops waiting for it.
+SELL_STUCK_AFTER = timedelta(minutes=10)
 
 SOLD = "sold"          # all of it
 PARTIAL = "partial"    # some of it; the rest is still held
@@ -45,6 +50,13 @@ def _recorded_shares(filled: float, ordered: float) -> float:
     if filled > 0 and filled >= ordered - SHARE_TOLERANCE:
         return ordered
     return max(0.0, float(filled))
+
+
+def awaiting_cash(order, now: datetime) -> bool:
+    """Whether an unread sell order's cash is still expected. A stuck one's
+    isn't, and nothing should wait for it."""
+    placed_at = datetime.fromisoformat(order.placed_at).replace(tzinfo=timezone.utc)
+    return now - placed_at < SELL_STUCK_AFTER
 
 
 def sell(

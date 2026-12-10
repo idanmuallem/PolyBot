@@ -191,10 +191,17 @@ class PortfolioManager:
         return self.executor.venue.name
 
     def _sell_pending(self) -> bool:
-        """A sell order on the active venue is still unread. Raising cash
-        waits for it, rather than selling position after position while the
-        first sale's cash may be on its way."""
-        return self.ledger is not None and bool(self.ledger.sell_orders(venue=self._venue_name()))
+        """A sell order on the active venue is unread and its cash may still
+        be on its way. Raising cash waits for it, rather than selling position
+        after position. A stuck order (sell_orders.awaiting_cash) is not
+        waited for."""
+        if self.ledger is None:
+            return False
+        now = self.clock()
+        return any(
+            sell_orders.awaiting_cash(order, now)
+            for order in self.ledger.sell_orders(venue=self._venue_name())
+        )
 
     def _liquidate_position_value(self, position, log_func) -> float:
         token_id = str(self._position_field(position, "token_id", "") or "")

@@ -4,13 +4,15 @@
 One engine tick at a time on a FakeVenue standing in for the CLOB, with a
 real Ledger.
 """
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 import ui.data_manager as dm
 from tests.tick_harness import levels, live_fake, make_tick_pipeline
 from trading.fake_venue import FakeVenue
 from trading.gate import MAX_EXIT_ATTEMPTS
-from trading.sell_orders import floor_price
+from trading.sell_orders import SELL_STUCK_AFTER, floor_price
 from trading.venue import MarketRef
 
 BTC = MarketRef(yes_token_id="btc-yes", no_token_id="btc-no", condition_id="0xbtc", slug="btc-100k")
@@ -147,3 +149,29 @@ def test_raising_cash_waits_for_an_unread_sale(tmp_path):
     assert ctx.portfolio_manager.free_up_capital(1000.0, lambda *a: None) is False
 
     assert len([f for f in live.fills if f[0] == "sell"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_stuck_sale_does_not_block_raising_cash_elsewhere(tmp_path):
+    now = [datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)]
+    live = live_fake(cash=100.0)
+    pipeline, ctx, _ = make_tick_pipeline(
+        tmp_path, paper=FakeVenue(), live=live, active="live", clock=lambda: now[0],
+    )
+    dm.write_live_trading_requested(ctx.db_path, True)
+    live.list_market(BTC, yes_price=0.40)
+    live.buy(BTC, "YES", 4.0)
+    ctx.ledger.record_entry(token_id="btc-yes", condition_id="0xbtc", side="YES", shares=10.0,
+                            price=0.40, venue="live", strategy="crypto")
+    live.set_price(BTC, "YES", 0.80)
+    live.fail_order_reads()
+    await pipeline.tick()  # sells BTC; the fill can't be read
+
+    now[0] += SELL_STUCK_AFTER + timedelta(seconds=1)
+    eth = MarketRef(yes_token_id="eth-yes", condition_id="0xeth", slug="eth")
+    live.list_market(eth, yes_price=0.50)
+    live.buy(eth, "YES", 5.0)
+    ctx.portfolio_manager.free_up_capital(1000.0, lambda *a: None)
+
+    # Both are followed: the stuck one was not given up on.
+    assert sorted(o.token_id for o in ctx.ledger.sell_orders()) == ["btc-yes", "eth-yes"]

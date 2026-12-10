@@ -13,7 +13,8 @@ Resting buys (the live CLOB's behaviour, for tests of the engine around
 it): after rest_buys(), buy() places a resting order and returns it
 instead of filling. fill_resting() fills part or all of one;
 fail_cancels() / restore_cancels() make cancels fail. `cancelled` lists
-the order ids cancelled.
+the order ids cancelled. cancel_on_exchange() takes an order off the book
+without the engine asking.
 
 Sells are fill-and-kill down to min_price; limit_depth() also caps what the
 bids take. While order reads fail, sell() returns the order instead of what
@@ -54,6 +55,7 @@ class _Resting:
     arbitrage: bool = False      # placed with place_limit_buy()
     at_poll: float = 0.0         # shares that match at the next poll
     at_cancel: float = 0.0       # shares that match as the cancel arrives
+    cancelled_by_exchange: bool = False
 
 
 @dataclass
@@ -146,6 +148,13 @@ class FakeVenue:
         resting.filled += shares
         if resting.filled >= resting.shares - 1e-9:
             resting.open = False
+
+    def cancel_on_exchange(self, order_id: str) -> None:
+        """The exchange takes a resting order off the book itself, as the
+        live CLOB does when its market resolves."""
+        resting = self._resting[order_id]
+        resting.open = False
+        resting.cancelled_by_exchange = True
 
     def resting_order_ids(self) -> List[Any]:
         return [order_id for order_id, r in self._resting.items() if r.open]
@@ -272,6 +281,8 @@ class FakeVenue:
             return False
         resting = self._resting.get(order.id)
         if resting is not None:
+            if resting.cancelled_by_exchange:
+                return True
             self.fill_resting(order, resting.at_cancel)
             resting.at_cancel = 0.0
             if not resting.open:
