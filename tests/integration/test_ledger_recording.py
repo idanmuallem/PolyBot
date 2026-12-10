@@ -5,6 +5,7 @@ Real SQLite (tmp_path) for both hunt_history and the Ledger. Entries are
 driven through the pipeline's evaluate -> risk -> execute stages, as the
 other pipeline integration tests do, until a tick-level seam exists (#15).
 """
+from tests.venue_harness import SOLD_ALL
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
@@ -175,7 +176,7 @@ def test_take_profit_sale_is_recorded_once(tmp_path):
     pm, executor, ledger, db = _portfolio(tmp_path, [_held(current=0.80)])
     ledger.record_entry(token_id="tok1", condition_id="cond1", side="YES", shares=10.0,
                         price=0.40, venue="paper", strategy="crypto")
-    executor.sell_position.return_value = True
+    executor.sell_position.return_value = SOLD_ALL
 
     pm.manage_portfolio(lambda *a: None)
 
@@ -194,7 +195,7 @@ def test_sale_of_arbitrage_leg_keeps_its_ledger_strategy_tag(tmp_path):
     pm, executor, ledger, db = _portfolio(tmp_path, [_held(current=0.80)])
     ledger.record_entry(token_id="tok1", condition_id="cond1", side="YES", shares=10.0,
                         price=0.40, venue="paper", strategy="arbitrage", group_id="g1")
-    executor.sell_position.return_value = True
+    executor.sell_position.return_value = SOLD_ALL
 
     pm.manage_portfolio(lambda *a: None)
 
@@ -218,7 +219,7 @@ def test_free_up_capital_sale_is_recorded(tmp_path):
     pm, executor, ledger, db = _portfolio(tmp_path, [_held(current=0.50)])
     ledger.record_entry(token_id="tok1", condition_id="cond1", side="YES", shares=10.0,
                         price=0.40, venue="paper", strategy="crypto")
-    executor.sell_position.return_value = True
+    executor.sell_position.return_value = SOLD_ALL
 
     pm.free_up_capital(1_000.0, lambda *a: None)
 
@@ -232,7 +233,7 @@ def test_portfolio_cull_sale_is_recorded(tmp_path):
     ledger.record_entry(token_id="tok1", condition_id="cond1", side="YES", shares=10.0,
                         price=0.40, venue="paper", strategy="crypto",
                         post_prob=0.50)  # live_ev ~ 0 at 0.50: weak
-    executor.sell_position.return_value = True
+    executor.sell_position.return_value = SOLD_ALL
 
     pm.optimize_for_candidate(new_candidate_ev=1.0, log_func=lambda *a: None)
 

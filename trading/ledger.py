@@ -12,8 +12,8 @@ Three tables:
               (EXPIRED), or a live entry order that never filled
               (UNFILLED). Every row is tagged with venue (paper | live) and
               strategy tag (crypto | arbitrage).
-  sell_orders — one row per sell order resting on the book (live), until
-              what it sold is known (see trading/sell_orders.py).
+  sell_orders — one row per sell order accepted but not yet read (live),
+              until what it sold is known (see trading/sell_orders.py).
 
 Authority split: the Venue is authoritative for share quantities and cash;
 the Ledger is authoritative for entry details, realized P&L and history.
@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -92,7 +92,6 @@ _SCHEMA = (
         side          TEXT,
         market_name   TEXT,
         placed_at     TEXT NOT NULL,
-        cancelled     INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (venue, order_id)
     )
     """,
@@ -134,7 +133,7 @@ class Holding:
 
 @dataclass(frozen=True)
 class SellOrder:
-    """A sell order resting on the book, with what its sale is recorded with."""
+    """A sell order whose fill is unread, with what its sale is recorded with."""
     order_id: str
     venue: str
     token_id: str
@@ -146,7 +145,6 @@ class SellOrder:
     side: Optional[str]
     market_name: Optional[str]
     placed_at: str
-    cancelled: bool = False  # the venue acknowledged a cancel; only its fill is unread
 
 
 def _now() -> str:
@@ -356,7 +354,7 @@ class Ledger:
         entry_price: Optional[float] = None, side: Optional[str] = None,
         market_name: Optional[str] = None,
     ) -> SellOrder:
-        """Remember a resting sell order. Nothing is sold yet."""
+        """Remember a sell order whose fill is unread. Nothing is recorded yet."""
         order = SellOrder(
             order_id=str(order_id), venue=venue, token_id=str(token_id), shares=float(shares),
             price=float(price), reason=reason, strategy=strategy, entry_price=entry_price,
@@ -371,15 +369,8 @@ class Ledger:
             )
         return order
 
-    def mark_sell_order_cancelled(self, order: SellOrder) -> None:
-        with self._connect() as conn:
-            conn.execute(
-                "UPDATE sell_orders SET cancelled = 1 WHERE venue = ? AND order_id = ?",
-                (order.venue, order.order_id),
-            )
-
     def settle_sell_order(self, order: SellOrder, sold_shares: float, at: Optional[str] = None) -> None:
-        """The order can fill no further: forget it and, in the same
+        """The order's fill is known: forget it and, in the same
         transaction, record the *sold_shares* it matched (none: no sale)."""
         with self._connect() as conn:
             conn.execute(
@@ -500,7 +491,7 @@ class Ledger:
         return [_holding(r) for r in rows]
 
     def sell_orders(self, venue: Optional[str] = None, token_id: Optional[str] = None) -> list[SellOrder]:
-        """Sell orders still resting, or not yet known to be done."""
+        """Sell orders whose fill is not yet known."""
         sql = "SELECT * FROM sell_orders WHERE 1 = 1"
         params: tuple = ()
         if venue is not None:
@@ -511,7 +502,7 @@ class Ledger:
             params += (str(token_id),)
         with self._connect() as conn:
             rows = conn.execute(sql + " ORDER BY placed_at", params).fetchall()
-        return [SellOrder(**{**dict(r), "cancelled": bool(r["cancelled"])}) for r in rows]
+        return [SellOrder(**{f.name: r[f.name] for f in fields(SellOrder)}) for r in rows]
 
     def spent_on(self, day: str) -> float:
         """Total $ of entry fills recorded on `day` ("YYYY-MM-DD", the date

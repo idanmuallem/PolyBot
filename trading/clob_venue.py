@@ -13,6 +13,7 @@ reporting fake trades. Tests inject a stub client (tests/unit/test_clob_venue.py
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 import requests
@@ -21,13 +22,13 @@ from eth_utils import to_checksum_address
 from core.fees import fee_schedule_or_assumed
 from core.models import Position
 from trading.venue import (
-    FillReasons, LimitOrder, MarketRef, PositionsUnavailable, log_placement_failed, normalize_side,
-    whole_cent_shares,
+    FillReasons, LimitOrder, MarketRef, PositionsUnavailable, SellFill, bid_average,
+    log_placement_failed, normalize_side, whole_cent_shares,
 )
 
 try:
     from py_clob_client.client import ClobClient
-    from py_clob_client.clob_types import OrderArgs, AssetType, BalanceAllowanceParams
+    from py_clob_client.clob_types import OrderArgs, OrderType, AssetType, BalanceAllowanceParams
     from py_clob_client.order_builder.constants import BUY, SELL
     CLOB_IMPORT_OK = True
 except Exception as exc:  # pragma: no cover - depends on the install
@@ -38,6 +39,9 @@ except Exception as exc:  # pragma: no cover - depends on the install
     BUY = "BUY"
     SELL = "SELL"
     CLOB_IMPORT_OK = False
+
+    class OrderType:
+        FAK = "FAK"
 
     class OrderArgs:  # minimal stand-in so a stub client can still be driven
         def __init__(self, token_id, price, side, size):
@@ -229,30 +233,49 @@ class ClobVenue:
     def sell(
         self, token_id: str, shares: float,
         price: Optional[float] = None, log_func: Optional[Callable] = None,
-    ) -> "LimitOrder | bool":
-        """Post a limit SELL of *shares* at *price*: the resting order, or
-        False if it was refused. SELL (accepted, not necessarily filled) /
-        SELL-ERROR rows go to log_func."""
+        min_price: Optional[float] = None,
+    ) -> "SellFill | LimitOrder | bool":
+        """Post a fill-and-kill SELL of *shares* down to *min_price* (default:
+        *price*). The book is read first: with no bid that high, nothing is
+        posted, so a price that has fallen away is not a refused order. SELL
+        (accepted) / SELL-ERROR rows go to log_func.
+
+        The CLOB's order status has no fill price, so the sale is priced from
+        the bids read before posting."""
         log = log_func or _no_log
         if not price or float(price) <= 0:
             logger.warning(f"[LIVE] No price for {token_id} -- not placing a sell")
             return False
+        token_id = str(token_id)
+        # Whole cents, never under the floor asked for.
+        floor = math.ceil(round(float(min_price or price) * 100.0, 6)) / 100.0
+        floor = min(0.99, max(0.01, floor))
 
-        order_resp = self._submit_order(str(token_id), float(price), SELL, float(shares))
+        bids = self._bids(token_id)
+        if bids is not None and not any(bid >= floor for bid, _size in bids):
+            return SellFill(0.0, floor)
+
+        order_resp = self._submit_order(token_id, floor, SELL, float(shares), OrderType.FAK)
         order_id = _order_id(order_resp) if is_valid_order_response(order_resp) else None
-        if order_id is None:  # without an id the order couldn't be followed
+        if order_id is None:  # without an id the fill couldn't be read
             error_payload = {
                 "error": "order_rejected_or_unconfirmed",
-                "response": order_resp, "price": price, "shares": shares,
+                "response": order_resp, "price": floor, "shares": shares,
             }
             logger.error(f"SELL order rejected: {error_payload}")
             log("SELL-ERROR", "Portfolio", token_id, error_payload)
             return False
 
         log("SELL", "Portfolio", token_id, {
-            "success": True, "response": order_resp, "price": price, "shares": shares,
+            "success": True, "response": order_resp, "price": floor, "shares": shares,
         })
-        return LimitOrder(id=order_id, token_id=str(token_id))
+        order = LimitOrder(id=order_id, token_id=token_id, details={
+            "price": bid_average(bids or [], float(shares), floor),
+        })
+        filled = self.poll_limit_orders([order]).get(order_id)
+        if filled is None:
+            return order
+        return SellFill(filled, bid_average(bids or [], filled, floor))
 
     def place_limit_buy(
         self, market: MarketRef, side: str, usd: float, limit_price: float,
@@ -277,7 +300,8 @@ class ClobVenue:
 
     def poll_limit_orders(self, orders: Sequence[LimitOrder]) -> Dict[Any, float]:
         """Shares matched so far per order (the CLOB's size_matched). An
-        order whose status can't be read is left out. ClobClient.get_order
+        order whose status can't be read, or that the CLOB has delayed (not
+        matched yet), is left out. ClobClient.get_order
         is a synchronous REST call; it blocks the (sequential) engine loop
         for one round-trip per order per poll."""
         filled: Dict[Any, float] = {}
@@ -289,7 +313,8 @@ class ClobVenue:
                 continue
             keys = ("size_matched", "matched_size", "sizeMatched", "filled_size", "filledSize")
             # A status without a matched size (an error body) is unread, not zero.
-            if isinstance(status, dict) and any(status.get(k) is not None for k in keys):
+            if (isinstance(status, dict) and str(status.get("status", "")).lower() != "delayed"
+                    and any(status.get(k) is not None for k in keys)):
                 filled[order.id] = _pick_float(status, *keys)
         return filled
 
@@ -326,15 +351,28 @@ class ClobVenue:
 
     # -- internals ----------------------------------------------------------
 
-    def _submit_order(self, token_id: str, price: float, side: str, size: float) -> Any:
-        """Post one limit order; the CLOB's response, or None if posting raised."""
+    def _bids(self, token_id: str) -> Optional[List[tuple]]:
+        """The book's bids [(price, size)], or None if it can't be read."""
+        try:
+            book = self.client.get_order_book(token_id)
+            return [(float(level.price), float(level.size)) for level in (book.bids or [])]
+        except Exception as exc:
+            logger.warning(f"[LIVE] Order book read failed for {token_id}: {exc}")
+            return None
+
+    def _submit_order(
+        self, token_id: str, price: float, side: str, size: float, order_type: Optional[str] = None,
+    ) -> Any:
+        """Post one limit order (resting until cancelled unless *order_type*
+        says otherwise); the CLOB's response, or None if posting raised."""
         try:
             price = round(float(price), 2)
             size = round(float(size), 2)
             logger.info(f"[EXECUTION] Attempting {side} order: {size} shares at ${price}")
-            return self.client.create_and_post_order(
-                OrderArgs(token_id=token_id, price=price, side=side, size=size)
-            )
+            args = OrderArgs(token_id=token_id, price=price, side=side, size=size)
+            if order_type is None:
+                return self.client.create_and_post_order(args)
+            return self.client.post_order(self.client.create_order(args), order_type)
         except Exception as exc:
             logger.error(f"[LIVE-TRADE-ERROR] {token_id} - {exc}")
             return None

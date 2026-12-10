@@ -81,7 +81,7 @@ class TestMarketIdentification:
         by_condition = MarketRef(yes_token_id="btc-yes", no_token_id="btc-no", condition_id="0xbtc")
 
         assert venue.buy(by_condition, "NO", 30.0) is True
-        assert venue.sell("btc-no", 50.0) is True
+        assert venue.sell("btc-no", 50.0).shares == pytest.approx(50.0)
 
 
 class TestRestartPersistence:
@@ -93,7 +93,7 @@ class TestRestartPersistence:
         restarted = _restart(tmp_path, stub)
 
         assert [p.token_id for p in restarted.open_positions()] == ["btc-no"]
-        assert restarted.sell("btc-no", 50.0) is True
+        assert restarted.sell("btc-no", 50.0).shares == pytest.approx(50.0)
 
     def test_arbitrage_tag_survives_restart(self, tmp_path):
         venue, stub = make_paper_venue(tmp_path, 1000.0)
@@ -113,7 +113,7 @@ class TestRestartPersistence:
         venue.buy(BTC, "YES", 20.0)
         (tmp_path / "token_map.json").write_text(json.dumps({"btc-yes": ["btc-100k", "yes"]}))
 
-        assert _restart(tmp_path, stub).sell("btc-yes", 50.0) is True
+        assert _restart(tmp_path, stub).sell("btc-yes", 50.0).shares == pytest.approx(50.0)
 
     def test_position_with_lost_token_map_is_visibly_unsellable(self, tmp_path, caplog):
         """The engine's ledger outlived token_map.json. The position must
@@ -143,7 +143,7 @@ def test_a_sale_after_a_restart_still_pays_the_markets_fee(tmp_path):
 
     restarted = _restart(tmp_path, stub)
 
-    assert restarted.sell("btc-yes", 100.0) is True
+    assert restarted.sell("btc-yes", 100.0).shares == pytest.approx(100.0)
     assert restarted.cash() == pytest.approx(1000.0 - 2 * 1.25)
 
 

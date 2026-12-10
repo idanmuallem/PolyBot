@@ -485,7 +485,7 @@ class SequentialTradingPipeline:
         def _sell_back(signal, tid, shares, reason):
             sell_orders.sell(
                 self.executor, self.ledger, tagged_log, token_id=tid, shares=float(shares),
-                price=float(signal.price), reason=reason, at=self._stamp(), strategy="arbitrage",
+                price=self._current_price(tid, signal.price), reason=reason, at=self._stamp(), strategy="arbitrage",
                 side=signal.side, market_name=signal.market.market_name,
             )
 
@@ -992,6 +992,18 @@ class SequentialTradingPipeline:
         self.venue = venue
         self.log_func("MODE-SWITCH", "Engine", wanted, {"from": current, "to": wanted})
 
+    def _current_price(self, token_id: str, fallback: float) -> float:
+        """The Venue's current price of a held token: what a sale's floor is
+        measured from. *fallback* (the scan-time price) when the Venue doesn't
+        show the position."""
+        try:
+            for position in self.venue.open_positions():
+                if str(position.token_id) == str(token_id) and position.current_price > 0:
+                    return float(position.current_price)
+        except PositionsUnavailable:
+            pass
+        return float(fallback)
+
     def _record_arbitrage_entry(
         self, signal, group_id: str, shares: float,
         order_id: Optional[str] = None, cancelled: bool = False,
@@ -1081,7 +1093,7 @@ class SequentialTradingPipeline:
             return
         self._positions_unavailable = False
 
-        # A resting sell order accounts for the difference until it is done.
+        # An unread sell order accounts for the difference until it is read.
         selling = {o.token_id for o in self.ledger.sell_orders(venue=self.venue.name)}
 
         if self._settle_resting_entries():
@@ -1186,23 +1198,20 @@ class SequentialTradingPipeline:
             })
         return outcome
 
-    def _settle_resting_sells(self) -> None:
-        """Follow every resting sell order (trading/sell_orders.py), on every
-        Venue: switching mode must not leave one unfollowed. What matched is
-        recorded and logged as the exit it came from; the position is managed
-        again from this tick."""
+    def _settle_unread_sells(self) -> None:
+        """Read every sell order whose fill is unknown (trading/sell_orders.py),
+        on every Venue: switching mode must not leave one unfollowed. What sold
+        is recorded and logged as the exit it came from; the position is
+        managed again from this tick."""
         if self.ledger is None:
             return
         for venue in self.venues.values():
             for order in self.ledger.sell_orders(venue=venue.name):
-                cancel_rows = lambda level, asset_type, token_id, payload: self.log_func(  # noqa: E731
-                    level, asset_type, token_id, {"reason": "resting_sell_timeout", **payload},
-                )
                 try:
-                    sold = sell_orders.settle(venue, self.ledger, order, self.clock(), cancel_rows)
+                    sold = sell_orders.settle(venue, self.ledger, order, at=self._stamp())
                 except Exception as exc:
                     self.log_func("SYNC-WARN", "Pipeline", order.token_id, {
-                        "reason": "resting_sell_settle_failed", "order_id": order.order_id, "error": str(exc),
+                        "reason": "unread_sell_settle_failed", "order_id": order.order_id, "error": str(exc),
                     })
                     continue
                 if sold is None:
@@ -1212,7 +1221,7 @@ class SequentialTradingPipeline:
                     "shares": sold, "price": order.price, "initial_price": order.entry_price,
                     "sold": sold > 0,
                 })
-                # An unfilled order isn't a failed attempt: the venue took it,
+                # Nothing sold isn't a failed attempt: the venue took the order,
                 # so the market is still there. Arbitrage sell-backs don't go
                 # through the Gate.
                 if sold > 0 and not order.reason.startswith("ARBITRAGE-"):
@@ -1308,7 +1317,7 @@ class SequentialTradingPipeline:
         self._resolve_closed_markets()
 
         self._sync_account()
-        self._settle_resting_sells()
+        self._settle_unread_sells()
         self.portfolio_manager.manage_portfolio(self.log_func)  # exits always run, even while paused
         self._sync_account()
         account = self.account.snapshot()

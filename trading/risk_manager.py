@@ -191,9 +191,9 @@ class PortfolioManager:
         return self.executor.venue.name
 
     def _sell_pending(self) -> bool:
-        """A sell order is still resting on the active venue. Raising cash
+        """A sell order on the active venue is still unread. Raising cash
         waits for it, rather than selling position after position while the
-        first sale's cash is still on its way."""
+        first sale's cash may be on its way."""
         return self.ledger is not None and bool(self.ledger.sell_orders(venue=self._venue_name()))
 
     def _liquidate_position_value(self, position, log_func) -> float:
@@ -206,16 +206,16 @@ class PortfolioManager:
             return 0.0
 
         try:
-            outcome, gave_up = self._sell(position, "PORTFOLIO-CULL", log_func)
+            sale, gave_up = self._sell(position, "PORTFOLIO-CULL", log_func)
         except Exception as exc:
             print(f"[PORTFOLIO-CULL] Liquidation failed for {token_id}: {exc}")
             return 0.0
 
         if gave_up:
             self._record_gave_up(position, log_func)
-        if outcome != sell_orders.SOLD:
+        if sale.status not in (sell_orders.SOLD, sell_orders.PARTIAL):
             return 0.0
-        return max(0.0, float(position_value))
+        return max(0.0, float(position_value) * min(1.0, sale.shares / shares))
 
     def _position_live_ev(self, position) -> float:
         live_ev = getattr(position, "live_ev", None)
@@ -230,14 +230,14 @@ class PortfolioManager:
 
     def _sell(self, position, reason: str, log_func):
         """Sell a whole position if the Gate allows it, record what sold and
-        report the attempt back to the Gate. Returns (outcome, gave_up):
-        outcome is sell_orders.SOLD / RESTING / FAILED, and gave_up is True on
-        the failure that reaches the exit attempt cap. A refused exit is not
-        an attempt and returns (FAILED, False). Neither is a resting order:
-        the pipeline reports it once it knows what sold."""
+        report the attempt back to the Gate. Returns (SaleResult, gave_up):
+        gave_up is True on the failure that reaches the exit attempt cap. A
+        refused exit is not an attempt. Neither is finding no bid at the floor
+        (the market is still there) nor an unread order, which the pipeline
+        reports once it knows what sold."""
         if not isinstance(self.gate.can_exit(position), Ok):
-            return sell_orders.FAILED, False
-        outcome = sell_orders.sell(
+            return sell_orders.SaleResult(sell_orders.FAILED), False
+        sale = sell_orders.sell(
             self.executor, self.ledger, log_func,
             token_id=str(self._position_field(position, "token_id", "") or ""),
             shares=float(self._position_field(position, "shares", 0.0) or 0.0),
@@ -247,10 +247,10 @@ class PortfolioManager:
             entry_price=float(self._position_field(position, "initial_price", 0.0) or 0.0),
             side=str(self._position_field(position, "side", "") or "") or None,
         )
-        if outcome == sell_orders.RESTING:
-            return outcome, False
-        gave_up = self.gate.record_exit_attempt(position, sold=outcome == sell_orders.SOLD, reason=reason)
-        return outcome, gave_up
+        if sale.status in (sell_orders.UNSOLD, sell_orders.PENDING):
+            return sale, False
+        sold = sale.status != sell_orders.FAILED
+        return sale, self.gate.record_exit_attempt(position, sold=sold, reason=reason)
 
     def _exit_position(self, position, level: str, threshold: float, extra: dict, log_func) -> bool:
         """Sell a position and log the exit. Returns True if sold.
@@ -273,8 +273,10 @@ class PortfolioManager:
         # exit reason.
         initial_price = float(self._position_field(position, "initial_price", 0.0) or 0.0)
 
-        outcome, gave_up = self._sell(position, level, log_func)
-        sold = outcome == sell_orders.SOLD
+        sale, gave_up = self._sell(position, level, log_func)
+        sold = sale.status in (sell_orders.SOLD, sell_orders.PARTIAL)
+        if sold:  # what sold, at what it sold for
+            shares, current_price = sale.shares, sale.price
 
         log_func(level, "Portfolio", token_id, {
             "threshold": threshold,
@@ -282,7 +284,8 @@ class PortfolioManager:
             "price": current_price,
             "initial_price": initial_price,
             "sold": sold,
-            **({"order_resting": True} if outcome == sell_orders.RESTING else {}),
+            **({"order_unread": True} if sale.status == sell_orders.PENDING else {}),
+            **({"no_bid_at_floor": True} if sale.status == sell_orders.UNSOLD else {}),
             **({"gave_up_after_max_attempts": True} if gave_up else {}),
             **extra,
         })
@@ -426,12 +429,12 @@ class PortfolioManager:
             current_price = float(position.current_price)
             position_value = float(getattr(position, "value", shares * current_price))
 
-            outcome, gave_up = self._sell(position, "OPPORTUNITY-SWAP", log_func)
+            sale, gave_up = self._sell(position, "OPPORTUNITY-SWAP", log_func)
             if gave_up:
                 self._record_gave_up(position, log_func)
-            if outcome == sell_orders.RESTING:
+            if sale.status == sell_orders.PENDING:
                 break
-            if outcome != sell_orders.SOLD:
+            if sale.status not in (sell_orders.SOLD, sell_orders.PARTIAL):
                 continue
 
             cash = self._cash()
