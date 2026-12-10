@@ -61,7 +61,7 @@ Only what the repo confirms:
 
 ## Workflow
 
-- Implement on a branch and push it. I open the PR, review it and merge it myself. Never merge and never push to main.
+- Implement on a branch and push it. I open the PR, review it and merge it myself. Never merge and never push to main: push only to the feature branch, never to `main` (and never commit on it).
 - Done means: the full `pytest` suite exits 0, `ruff check .` reports no new errors, and the diff stays limited to the task. Headless and autonomous runs stop on exactly this condition.
 - Write code comments, commit messages and notes in English.
 
