@@ -150,6 +150,23 @@ async def test_a_failed_cancel_or_unreadable_fill_is_not_done(tmp_path, fail, re
     assert _held(ctx) == [7.0]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("matched, sold, held", [(0.0, [], [10.0]), (3.0, [3.0], [7.0])])
+async def test_a_sell_the_exchange_cancelled_is_settled_at_its_matched_size(tmp_path, matched, sold, held):
+    pipeline, ctx, _, live, clock = _holding_10_shares_in_profit(tmp_path, matched=matched)
+    await pipeline.tick()
+    [order_id] = live.resting_order_ids()
+    live.cancel_on_exchange(order_id)
+    live.rest_sells()
+    clock.pass_grace()
+
+    await pipeline.tick()
+
+    assert [s["shares"] for s in _sales(ctx)] == sold
+    assert _held(ctx) == held
+    assert order_id not in [o.order_id for o in ctx.ledger.sell_orders()]
+
+
 def test_raising_cash_waits_for_a_resting_sell(tmp_path):
     pipeline, ctx, _, live, _ = _holding_10_shares_in_profit(tmp_path)
     eth = MarketRef(yes_token_id="eth-yes", condition_id="0xeth", slug="eth")
@@ -161,3 +178,23 @@ def test_raising_cash_waits_for_a_resting_sell(tmp_path):
     assert ctx.portfolio_manager.free_up_capital(1000.0, lambda *a: None) is False
 
     assert len(live.resting_order_ids()) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_stuck_sell_does_not_block_raising_cash_elsewhere(tmp_path):
+    pipeline, ctx, _, live, clock = _holding_10_shares_in_profit(tmp_path)
+    await pipeline.tick()
+    [stuck] = live.resting_order_ids()
+    live.fail_cancels()
+    clock.pass_grace()
+    await pipeline.tick()  # its cancel is refused: still followed
+    eth = MarketRef(yes_token_id="eth-yes", condition_id="0xeth", slug="eth")
+    live.list_market(eth, yes_price=0.50)
+    live.buy(eth, "YES", 5.0)
+
+    ctx.portfolio_manager.free_up_capital(1000.0, lambda *a: None)
+    ctx.portfolio_manager.free_up_capital(1000.0, lambda *a: None)  # waits for the new one
+
+    assert sorted(o.token_id for o in ctx.ledger.sell_orders()) == ["btc-yes", "eth-yes"]
+    assert len(live.resting_order_ids()) == 2
+    assert stuck in live.resting_order_ids()

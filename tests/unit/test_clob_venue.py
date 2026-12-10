@@ -341,6 +341,40 @@ def test_cancel_raising_reports_false_and_logs_cancel_error():
     assert [r[0] for r in rows] == ["CANCEL-ERROR"]
 
 
+def _refusing_client(status, size_matched="3"):
+    """A CLOB that refuses the cancel and then reports the order as *status*."""
+    client = StubClobClient()
+    client.cancel = lambda order_id: {"canceled": [], "not_canceled": {order_id: "order not found or already canceled"}}
+    client.get_order = lambda order_id: {"status": status, "size_matched": size_matched}
+    return client
+
+
+@pytest.mark.parametrize("status", [
+    "CANCELED", "CANCELED_MARKET_RESOLVED", "ORDER_STATUS_CANCELED", "EXPIRED",
+])
+def test_an_order_the_exchange_already_cancelled_counts_as_cancelled(status):
+    venue = _venue(_refusing_client(status))
+
+    assert venue.cancel_limit_order(LimitOrder(id="L1", token_id="A")) is True
+
+
+@pytest.mark.parametrize("status", ["LIVE", "MATCHED", "INVALID", None])
+def test_a_refused_cancel_of_any_other_order_reports_false(status):
+    venue = _venue(_refusing_client(status))
+
+    assert venue.cancel_limit_order(LimitOrder(id="L1", token_id="A")) is False
+
+
+def test_a_refused_cancel_with_an_unreadable_status_reports_false():
+    client = _refusing_client("CANCELED")
+
+    def down(order_id):
+        raise RuntimeError("down")
+    client.get_order = down
+
+    assert _venue(client).cancel_limit_order(LimitOrder(id="L1", token_id="A")) is False
+
+
 def test_resolve_closed_markets_is_a_no_op_live():
     assert _venue().resolve_closed_markets(log_func=lambda *a: None) == 0
 

@@ -28,6 +28,17 @@ def _fully_matched(filled: Optional[float], ordered: float) -> bool:
     return filled is not None and filled > 0 and filled >= ordered - SHARE_TOLERANCE
 
 
+def _age(order, now: datetime) -> timedelta:
+    return now - datetime.fromisoformat(order.placed_at).replace(tzinfo=timezone.utc)
+
+
+def awaiting_cash(order, now: datetime) -> bool:
+    """Whether a followed sell order's cash is still expected. One that has
+    outlived SELL_GRACE couldn't be settled (cancel refused, fill unreadable):
+    it is stuck, and nothing should wait for it."""
+    return _age(order, now) < SELL_GRACE
+
+
 def sell(
     executor, ledger, log_func: Callable, *, token_id: str, shares: float, price: float,
     reason: str, at: str, entry_price: Optional[float] = None, side: Optional[str] = None,
@@ -73,8 +84,7 @@ def settle(venue, ledger, order, now: datetime, log_func: Callable) -> Optional[
     filled = venue.poll_limit_orders([handle]).get(handle.id)
     cancelled = order.cancelled
     if not cancelled and not _fully_matched(filled, order.shares):
-        placed_at = datetime.fromisoformat(order.placed_at).replace(tzinfo=timezone.utc)
-        if now - placed_at < SELL_GRACE:
+        if _age(order, now) < SELL_GRACE:
             return None
         cancelled = venue.cancel_limit_order(handle, log_func=log_func)
         if cancelled:  # not repeated: the venue would answer there's nothing to cancel

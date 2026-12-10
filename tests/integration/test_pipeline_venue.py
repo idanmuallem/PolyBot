@@ -302,6 +302,22 @@ async def test_a_failed_cancel_keeps_the_entry_and_is_retried_next_tick(tmp_path
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("matched, held", [(0.0, []), (4.0, [4.0])])
+async def test_an_entry_the_exchange_cancelled_is_settled_at_its_matched_size(tmp_path, matched, held):
+    pipeline, ctx, _, live, now = _clocked_live_pipeline(tmp_path)
+    order = _resting_entry(live, ctx.ledger)
+    live.fill_resting(order, matched)
+    live.cancel_on_exchange(order.id)
+
+    _minutes(now, 10)
+    await pipeline.tick()
+
+    holdings = ctx.ledger.open_positions(venue="live")
+    assert [h.shares for h in holdings] == held
+    assert [h.order_id for h in holdings] == [None] * len(held)   # no longer followed
+
+
+@pytest.mark.asyncio
 async def test_a_dry_run_holding_of_the_same_token_is_never_closed_as_unfilled(tmp_path):
     pipeline, ctx, rows, live, now = _clocked_live_pipeline(tmp_path)
     _resting_entry(live, ctx.ledger)
