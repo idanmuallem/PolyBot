@@ -18,6 +18,10 @@ from trading.venue import SHARE_TOLERANCE, LimitOrder, order_is_done
 # whatever matched. The position is then free to be sold again, at the price
 # of that tick.
 SELL_GRACE = timedelta(minutes=5)
+# A stop-loss gets no grace: it is cancelled the next time the engine follows
+# it (one tick later) and sold again, since waiting above a falling market
+# costs more than a missed fill.
+_GRACE_BY_REASON = {"STOP-LOSS": timedelta(0)}
 
 SOLD = "sold"
 RESTING = "resting"
@@ -65,8 +69,8 @@ def settle(venue, ledger, order, now: datetime, log_func: Callable) -> Optional[
     """Follow one resting sell order (a trading.ledger.SellOrder) of *venue*.
 
     A fully matched order is recorded at once. Otherwise it is left alone for
-    SELL_GRACE, then cancelled and read again: shares can match before the
-    cancel takes effect. Returns the shares recorded as sold (0.0 when none
+    its grace period (SELL_GRACE; none for a stop-loss), then cancelled and
+    read again: shares can match before the cancel takes effect. Returns the shares recorded as sold (0.0 when none
     matched) once the order is done with, or None while it is still followed:
     inside the grace period, its fill unreadable, or its cancel refused."""
     handle = LimitOrder(id=order.order_id, token_id=order.token_id)
@@ -74,7 +78,7 @@ def settle(venue, ledger, order, now: datetime, log_func: Callable) -> Optional[
     cancelled = order.cancelled
     if not cancelled and not _fully_matched(filled, order.shares):
         placed_at = datetime.fromisoformat(order.placed_at).replace(tzinfo=timezone.utc)
-        if now - placed_at < SELL_GRACE:
+        if now - placed_at < _GRACE_BY_REASON.get(order.reason, SELL_GRACE):
             return None
         cancelled = venue.cancel_limit_order(handle, log_func=log_func)
         if cancelled:  # not repeated: the venue would answer there's nothing to cancel

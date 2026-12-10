@@ -150,6 +150,21 @@ async def test_a_failed_cancel_or_unreadable_fill_is_not_done(tmp_path, fail, re
     assert _held(ctx) == [7.0]
 
 
+@pytest.mark.asyncio
+async def test_a_stop_loss_is_repriced_on_the_next_tick(tmp_path):
+    pipeline, ctx, _, live, clock = _holding_10_shares_in_profit(tmp_path)
+    live.set_price(BTC, "YES", 0.20)
+    await pipeline.tick()
+    [first] = live.resting_order_ids()
+
+    live.set_price(BTC, "YES", 0.15)
+    clock.now += timedelta(seconds=1)  # far inside SELL_GRACE
+    await pipeline.tick()
+
+    assert live.cancelled == [first]
+    assert [(o.reason, o.price) for o in ctx.ledger.sell_orders()] == [("STOP-LOSS", 0.15)]
+
+
 def test_raising_cash_waits_for_a_resting_sell(tmp_path):
     pipeline, ctx, _, live, _ = _holding_10_shares_in_profit(tmp_path)
     eth = MarketRef(yes_token_id="eth-yes", condition_id="0xeth", slug="eth")
