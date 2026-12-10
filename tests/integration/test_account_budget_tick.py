@@ -174,3 +174,19 @@ async def test_a_restarted_engine_keeps_todays_spend(tmp_path):
 
     assert "daily_limit_reached" in _rejections(rows2)
     assert "TRACK" not in [level for level, _, _ in rows2]
+
+
+@pytest.mark.asyncio
+async def test_partly_filled_arbitrage_spend_is_the_same_after_a_restart(tmp_path):
+    """Half of each $1 leg fills (1.25 shares at 0.40): $1.00 is spent, and a
+    restarted engine restores that same $1.00 from the Ledger."""
+    config = _config(enable_arbitrage=True)
+    pipeline, ctx, rows, venue = _pipeline(tmp_path, config, legs=[_leg("tokA"), _leg("tokB")])
+    poll = venue.poll_limit_orders
+    venue.poll_limit_orders = lambda orders: {oid: filled / 2 for oid, filled in poll(orders).items()}
+
+    await _tick(pipeline)
+
+    assert ctx.bridge.spent_today == pytest.approx(1.0)
+    _, restarted_ctx, _, _ = _pipeline(tmp_path, config)
+    assert restarted_ctx.bridge.spent_today == pytest.approx(1.0)

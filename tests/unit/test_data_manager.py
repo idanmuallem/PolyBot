@@ -1,5 +1,5 @@
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 import sqlite3
 from types import SimpleNamespace
 
@@ -518,3 +518,31 @@ def test_trading_venue_survives_an_engine_status_table_without_a_venue_column(tm
                            unrealized_pnl=0.0, watch_only=False, venue="live")
 
     assert dm.trading_venue(path) == "live"
+
+
+def _stopped_engine(db, venue):
+    """The engine last published *venue* an hour ago."""
+    dm.write_engine_status(db, balance=100.0, starting_balance=100.0, position_value=0.0,
+                           unrealized_pnl=0.0, watch_only=False, venue=venue)
+    an_hour_ago = (datetime.now() - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE engine_status SET updated_at = ?", (an_hour_ago,))
+
+
+def test_trading_venue_follows_the_selected_mode_while_the_engine_is_stopped(db):
+    _stopped_engine(db, "paper")
+
+    dm.write_live_trading_requested(db, True)
+    assert dm.trading_venue(db) == "live"
+    dm.write_live_trading_requested(db, False)
+    assert dm.trading_venue(db) == "paper"
+
+
+def test_open_position_deltas_never_mix_venues(db):
+    """The open-position snapshot belongs to the venue the engine last
+    published, so another venue's history is not averaged with it."""
+    _stopped_engine(db, "paper")
+    dm.write_open_positions(db, [_pos(initial_price=0.40, current_price=0.50)])
+
+    assert dm.open_position_deltas(db, venue="paper") == pytest.approx([0.10])
+    assert dm.open_position_deltas(db, venue="live") == []
