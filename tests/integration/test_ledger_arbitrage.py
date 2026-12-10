@@ -13,6 +13,7 @@ arbitrage leg inherits its strategy and group_id from the open position.
 import pytest
 
 import ui.data_manager as dm
+from core.fees import FeeSchedule
 from core.models import MarketData
 from core.trading_config import TradingConfig
 from tests.tick_harness import FixedSignals, live_fake, make_tick_pipeline
@@ -36,12 +37,13 @@ def _make_pipeline(tmp_path, live=None):
     return pipeline, ctx
 
 
-def _signal(token_id, price, bet_amount_usd=1.0):
+def _signal(token_id, price, bet_amount_usd=1.0, fee_rate=0.0):
     market = MarketData(
         market_id=token_id, asset_type="Arbitrage::EventSum", strike_price=0.0,
         question=f"Outcome {token_id}?", market_name=f"Test Event - {token_id}",
         initial_price=price, volume=100_000.0, no_market_id=f"{token_id}_no",
         condition_id=f"cond_{token_id}", slug=f"slug-{token_id}",
+        fee_schedule=FeeSchedule(fee_rate),
     )
     return StrategySignal(
         market=market, side="YES", price=price, bet_amount_usd=bet_amount_usd,
@@ -220,11 +222,11 @@ async def test_partly_filled_basket_that_misses_the_margin_on_actual_cost_is_unw
 @pytest.mark.asyncio
 async def test_venue_fees_count_toward_the_basket_cost(tmp_path):
     pipeline, ctx = _make_pipeline(tmp_path)
-    # $0.96 a set clears the margin on price alone; the fees (500 bps x
-    # min(p, 1 - p) a share, $0.048 a set) take it past $1.
-    pipeline.venues["paper"].charge_fees(500)
+    # $0.96 a set clears the margin on price alone; the fees (rate 0.10 x
+    # p x (1 - p) a share, $0.05 a set) take it past $1.
+    signals = [_signal("tokA", 0.48, fee_rate=0.10), _signal("tokB", 0.48, fee_rate=0.10)]
 
-    await _run(pipeline, [_signal("tokA", 0.48), _signal("tokB", 0.48)], {"tokA": 0.48, "tokB": 0.48})
+    await _run(pipeline, signals, {"tokA": 0.48, "tokB": 0.48})
 
     assert {t["reason"] for t in ctx.ledger.transactions() if t["kind"] == "SELL"} == {"ARBITRAGE-UNWIND"}
     assert ctx.ledger.open_positions() == []

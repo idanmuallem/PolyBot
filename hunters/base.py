@@ -9,6 +9,7 @@ from abc import ABC, abstractmethod
 from typing import Optional, Dict, Any
 import json
 from curl_cffi import requests as crequests
+from core.fees import fee_schedule_from_gamma
 from core.models import MarketData, PRICE_FLOOR, PRICE_CEILING
 
 
@@ -219,6 +220,7 @@ class BasePolymarketHunter(BaseHunter):
                                 condition_id=market.get("conditionId") or market.get("condition_id"),
                                 slug=market.get("slug") or event.get("slug"),
                                 description=market.get("description") or event.get("description") or "",
+                                fee_schedule=fee_schedule_from_gamma(market),
                             )
                             print(
                                 f"[{tag}] SELECT | {market_name} | "

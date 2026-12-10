@@ -422,6 +422,7 @@ class SequentialTradingPipeline:
                 "no_token_id": getattr(signal.market, "no_market_id", None),
                 "condition_id": getattr(signal.market, "condition_id", None),
                 "slug": getattr(signal.market, "slug", None),
+                "fee_schedule": signal.market.fee_schedule,
                 "group_id": group_id,
             })
 

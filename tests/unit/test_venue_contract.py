@@ -5,14 +5,19 @@ If FakeVenue passes something PaperVenue fails, the fake is lying -- fix
 the fake, not the test.
 """
 
+from dataclasses import replace
+
 import pytest
 
+from core.fees import FeeSchedule
 from trading.venue import MarketRef
 
 START_CASH = 1000.0
 
-BTC = MarketRef(yes_token_id="btc-yes", no_token_id="btc-no", condition_id="0xbtc", slug="btc-100k")
-ETH = MarketRef(yes_token_id="eth-yes", no_token_id="eth-no", condition_id="0xeth", slug="eth-5k")
+BTC = MarketRef(yes_token_id="btc-yes", no_token_id="btc-no", condition_id="0xbtc", slug="btc-100k",
+                fee_schedule=FeeSchedule(0.0))
+ETH = MarketRef(yes_token_id="eth-yes", no_token_id="eth-no", condition_id="0xeth", slug="eth-5k",
+                fee_schedule=FeeSchedule(0.0))
 
 
 @pytest.fixture(params=["fake", "paper"])
@@ -304,15 +309,45 @@ def test_unavailable_positions_never_hide_a_holding_behind_an_empty_read(venue_a
         venue.open_positions()
 
 
-@pytest.mark.parametrize("fee_bps, expected_fee", [(0, 0.0), (200, 0.20)])
-def test_fill_fee_applies_the_fee_rate_to_the_filled_shares(venue_and_exchange, fee_bps, expected_fee):
-    venue, exchange = venue_and_exchange
-    exchange.list_market(BTC, yes_price=0.40)
-    exchange.charge_fees(fee_bps)
+# -- fees -----------------------------------------------------------------------
+# shares x rate x p x (1 - p): at p = 0.50 and rate 0.05, 100 shares cost $1.25.
 
-    order = venue.place_limit_buy(BTC, "YES", 10.0, limit_price=0.40)
+def _charging(rate):
+    return replace(BTC, fee_schedule=None if rate is None else FeeSchedule(rate))
+
+
+@pytest.mark.parametrize("rate, fee", [(0.0, 0.0), (0.05, 1.25), (None, 0.75)])  # None: 0.03 assumed
+def test_buy_and_sale_each_pay_the_markets_fee_out_of_cash(venue_and_exchange, rate, fee):
+    venue, exchange = venue_and_exchange
+    market = _charging(rate)
+    exchange.list_market(market, yes_price=0.50)
+
+    assert venue.buy(market, "YES", 50.0) is True
+    assert venue.cash() == pytest.approx(START_CASH - 50.0 - fee)
+
+    assert venue.sell("btc-yes", 100.0) is True
+    assert venue.cash() == pytest.approx(START_CASH - 2 * fee)
+
+
+def test_a_buy_whose_fee_does_not_fit_in_cash_is_refused(venue_and_exchange):
+    venue, exchange = venue_and_exchange
+    market = _charging(0.05)
+    exchange.list_market(market, yes_price=0.50)
+
+    assert venue.buy(market, "YES", START_CASH) is False
+
+    assert venue.cash() == pytest.approx(START_CASH)
+
+
+@pytest.mark.parametrize("rate, fee", [(0.0, 0.0), (0.05, 1.25), (None, 0.75)])
+def test_a_limit_fill_pays_the_fee_and_reports_it(venue_and_exchange, rate, fee):
+    venue, exchange = venue_and_exchange
+    market = _charging(rate)
+    exchange.list_market(market, yes_price=0.50)
+
+    order = venue.place_limit_buy(market, "YES", 50.0, limit_price=0.50)
     shares = venue.poll_limit_orders([order])[order.id]
 
-    # 200 bps x min(p, 1 - p) = $0.008 a share, on 25 shares.
-    assert shares == pytest.approx(25.0)
-    assert venue.fill_fee(order, shares) == pytest.approx(expected_fee)
+    assert shares == pytest.approx(100.0)
+    assert venue.fill_fee(order, shares) == pytest.approx(fee)
+    assert venue.cash() == pytest.approx(START_CASH - 50.0 - fee)

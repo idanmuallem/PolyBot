@@ -32,6 +32,7 @@ differences from that implementation:
 import json
 from typing import Any, Dict, List
 
+from core.fees import fee_schedule_from_gamma
 from core.models import MarketData
 from core.trading_config import TradingConfig
 from hunters.crypto import CryptoHunter
@@ -220,6 +221,7 @@ class EventSumStrategy(Strategy):
                 no_market_id=no_market_id,
                 condition_id=market.get("conditionId") or market.get("condition_id"),
                 slug=market.get("slug") or event.get("slug"),
+                fee_schedule=fee_schedule_from_gamma(market),
             )
             legs.append((market_data, price))
 

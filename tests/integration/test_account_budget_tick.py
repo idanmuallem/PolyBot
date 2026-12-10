@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
+from core.fees import FeeSchedule
 from core.models import MarketData
 from core.trading_config import TradingConfig
 from tests.tick_harness import FixedMarketScanner, FixedSignals, make_tick_pipeline
@@ -31,12 +32,13 @@ def _config(**overrides):
     return config
 
 
-def _btc_market(token="tok1", price=0.40):
+def _btc_market(token="tok1", price=0.40, fee_rate=0.0):
     expiry = (datetime.now(timezone.utc) + timedelta(days=10)).isoformat()
     return MarketData(
         market_id=token, asset_type="Crypto::BTCUSDT", strike_price=95_000.0,
         question=f"Will BTC exceed $95,000? ({token})", market_name=f"BTC market {token}",
         initial_price=price, volume=500_000.0, expiry_date=expiry, no_market_id=f"{token}_no",
+        fee_schedule=FeeSchedule(fee_rate),
     )
 
 
@@ -46,6 +48,7 @@ def _leg(token_id, price=0.40):
         question=f"Outcome {token_id}?", market_name=f"Test Event - {token_id}",
         initial_price=price, volume=100_000.0, no_market_id=f"{token_id}_no",
         condition_id=f"cond_{token_id}", slug=f"slug-{token_id}",
+        fee_schedule=FeeSchedule(0.0),
     )
     return StrategySignal(
         market=market, side="YES", price=price, bet_amount_usd=1.0,
@@ -190,3 +193,14 @@ async def test_partly_filled_arbitrage_spend_is_the_same_after_a_restart(tmp_pat
     assert ctx.bridge.spent_today == pytest.approx(1.0)
     _, restarted_ctx, _, _ = _pipeline(tmp_path, config)
     assert restarted_ctx.bridge.spent_today == pytest.approx(1.0)
+
+
+@pytest.mark.asyncio
+async def test_a_model_entry_pays_its_markets_fee(tmp_path):
+    market = _btc_market(fee_rate=0.05)
+    pipeline, _, _, venue = _pipeline(tmp_path, _config(), markets=[market])
+
+    await _tick(pipeline)
+
+    # $3 at $0.40 is 7.5 shares; the fee is 7.5 x 0.05 x 0.40 x 0.60 = $0.09.
+    assert venue.cash() == pytest.approx(1000.0 - 3.0 - 0.09)

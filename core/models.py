@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 from typing import Optional
 
+from core.fees import FeeSchedule
+
 # Market entry price bounds — shared by hunters, executor, and pipeline.
 PRICE_FLOOR = 0.30
 PRICE_CEILING = 0.80
@@ -20,6 +22,7 @@ class MarketData:
     slug: Optional[str] = None           # Polymarket market slug
     description: str = ""                # Gamma API's resolution-criteria text (see
                                           # brains/crypto.py's touch-vs-expiry classifier)
+    fee_schedule: Optional[FeeSchedule] = None  # None: unknown (see core/fees.py)
 
 
 @dataclass

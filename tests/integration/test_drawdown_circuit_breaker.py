@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import ui.data_manager as dm
+from core.fees import FeeSchedule
 from core.bridge import DataBridge
 from core.trading_config import TradingConfig
 from core.wallet_context import WalletContext
@@ -19,7 +20,8 @@ from trading.ledger import Ledger
 from trading.risk_manager import PortfolioManager
 from trading.venue import MarketRef
 
-BTC = MarketRef(yes_token_id="btc-yes", no_token_id="btc-no", condition_id="0xbtc", slug="btc-100k")
+BTC = MarketRef(yes_token_id="btc-yes", no_token_id="btc-no", condition_id="0xbtc", slug="btc-100k",
+                fee_schedule=FeeSchedule(0.0))
 
 
 def _make_pipeline(tmp_path, max_drawdown_pct=0.20):

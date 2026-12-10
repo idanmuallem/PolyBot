@@ -4,12 +4,14 @@ and paper-specific refusals. Real pm_trader in tmp_path, stubbed market data."""
 
 import json
 import logging
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
 pytest.importorskip("pm_trader")
 
+from core.fees import FeeSchedule
 from core.trading_config import TradingConfig
 from tests.venue_harness import make_paper_venue
 from trading.paper_venue import PaperVenue
@@ -131,3 +133,15 @@ class TestRestartPersistence:
         assert restarted.sell(positions[0].token_id, positions[0].shares) is False
         assert restarted.sell("btc-100k", positions[0].shares) is False
         assert any("no _token_map entry" in r.message for r in caplog.records)
+
+
+def test_a_sale_after_a_restart_still_pays_the_markets_fee(tmp_path):
+    venue, stub = make_paper_venue(tmp_path, 1000.0)
+    market = replace(BTC, fee_schedule=FeeSchedule(0.05))
+    stub.list_market(market, yes_price=0.50)
+    venue.buy(market, "YES", 50.0)
+
+    restarted = _restart(tmp_path, stub)
+
+    assert restarted.sell("btc-yes", 100.0) is True
+    assert restarted.cash() == pytest.approx(1000.0 - 2 * 1.25)

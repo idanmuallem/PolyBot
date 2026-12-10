@@ -24,6 +24,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol, Sequence
 
+from core.fees import FeeSchedule
 from core.models import Position
 
 logger = logging.getLogger(__name__)
@@ -47,13 +48,15 @@ class MarketRef:
 
     yes_token_id is the market's canonical (YES) token. no_token_id is the
     NO outcome's token, when known. condition_id/slug are what the paper
-    engine resolves markets by.
+    engine resolves markets by. fee_schedule is what its fills are charged
+    by (None: unknown), and no part of the market's identity.
     """
 
     yes_token_id: str
     no_token_id: Optional[str] = None
     condition_id: Optional[str] = None
     slug: Optional[str] = None
+    fee_schedule: Optional[FeeSchedule] = field(default=None, compare=False)
 
     def token_for(self, side: Optional[str]) -> str:
         """The token a *side* order trades. A NO order with no known NO
@@ -70,6 +73,7 @@ class MarketRef:
             no_token_id=_opt_str(getattr(market, "no_market_id", None)),
             condition_id=_opt_str(getattr(market, "condition_id", None)),
             slug=_opt_str(getattr(market, "slug", None)),
+            fee_schedule=getattr(market, "fee_schedule", None),
         )
 
     @classmethod
@@ -80,6 +84,7 @@ class MarketRef:
             no_token_id=_opt_str(leg.get("no_token_id")),
             condition_id=_opt_str(leg.get("condition_id")),
             slug=_opt_str(leg.get("slug")),
+            fee_schedule=leg.get("fee_schedule"),
         )
 
 
@@ -194,10 +199,10 @@ def whole_cent_shares(usd: float, price: Optional[float]) -> Optional[float]:
     return math.floor((float(usd) / float(price)) * 100.0) / 100.0
 
 
-def taker_fee(rate_bps: float, price: float, shares: float) -> float:
-    """Polymarket's fee in USD on *shares* filled at *price*. The one fee
-    formula, so every venue's fill_fee() agrees."""
-    return (float(rate_bps) / 10_000) * min(float(price), 1.0 - float(price)) * float(shares)
+def most_fee_on_buy(schedule: FeeSchedule, usd: float) -> float:
+    """The cash a *usd* buy must have spare for its fee, whatever price it
+    fills at (usd / p shares cost at most usd x rate)."""
+    return float(usd) * schedule.rate
 
 
 def log_paper_buy(
@@ -288,8 +293,8 @@ class Venue(Protocol):
 
     def fill_fee(self, order: LimitOrder, shares: float) -> float:
         """Fees in USD on the *shares* a limit order filled, on top of
-        their price: taker_fee() at the order's limit price with the
-        venue's fee rate for the token. 0.0 if the rate can't be read."""
+        their price: the market's FeeSchedule (core/fees.py) at the
+        order's limit price."""
 
     def resolve_closed_markets(
         self,

@@ -3,13 +3,15 @@ Venue (+ the Ledger), owns equity, peak equity and the drawdown circuit
 breaker, and publishes one snapshot to the bridge."""
 import pytest
 
+from core.fees import FeeSchedule
 from core.bridge import DataBridge
 from trading.account import Account
 from trading.fake_venue import FakeVenue
 from trading.ledger import Ledger
 from trading.venue import MarketRef
 
-BTC = MarketRef(yes_token_id="btc-yes", no_token_id="btc-no", condition_id="0xbtc", slug="btc-100k")
+BTC = MarketRef(yes_token_id="btc-yes", no_token_id="btc-no", condition_id="0xbtc", slug="btc-100k",
+                fee_schedule=FeeSchedule(0.0))
 
 
 @pytest.fixture
