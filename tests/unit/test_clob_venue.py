@@ -7,6 +7,7 @@ executor.
 """
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,8 +23,10 @@ _ACCEPTED = object()
 class StubClobClient:
     """Records orders; answers like the CLOB with configurable responses."""
 
-    def __init__(self, order_response=_ACCEPTED, filled=None, balance=None):
+    def __init__(self, order_response=_ACCEPTED, filled=None, balance=None, bids=((0.99, 1000.0),)):
         self.orders = []          # (token_id, price, side, size)
+        self.order_types = []     # of the orders posted with one
+        self.bids = bids          # (price, size)
         self.cancelled = []
         self.order_response = {"orderID": "o1"} if order_response is _ACCEPTED else order_response
         self.filled = filled or {}  # order id -> size_matched
@@ -36,6 +39,18 @@ class StubClobClient:
         if callable(self.order_response):
             return self.order_response(order)
         return self.order_response
+
+    def create_order(self, order):
+        return order
+
+    def post_order(self, order, order_type):
+        self.order_types.append(order_type)
+        return self.create_and_post_order(order)
+
+    def get_order_book(self, token_id):
+        if isinstance(self.bids, Exception):
+            raise self.bids
+        return SimpleNamespace(bids=[SimpleNamespace(price=str(p), size=str(s)) for p, s in self.bids])
 
     def get_order(self, order_id):
         value = self.filled.get(order_id, 0.0)
@@ -141,19 +156,48 @@ def test_buy_without_a_price_places_nothing():
 
 # -- sell ---------------------------------------------------------------------
 
-def test_sell_posts_a_limit_sell_and_hands_back_the_resting_order():
-    """A live sell is a GTC limit order: accepted is not filled."""
-    client = StubClobClient(order_response={"orderID": "s1"})
+def test_sell_posts_fill_and_kill_at_the_floor_and_prices_the_fill_from_the_bids():
+    client = StubClobClient(order_response={"orderID": "s1"}, filled={"s1": 10.0},
+                            bids=((0.50, 100.0), (0.55, 4.0), (0.40, 100.0)))
     rows, log = _logger()
 
-    order = _venue(client).sell("btc-yes", 10.0, price=0.55, log_func=log)
+    sale = _venue(client).sell("btc-yes", 10.0, price=0.55, log_func=log, min_price=0.50)
 
-    assert order == LimitOrder(id="s1", token_id="btc-yes")
+    assert client.orders == [("btc-yes", 0.50, "SELL", 10.0)]
+    assert client.order_types == ["FAK"]
+    assert sale.shares == 10.0
+    assert sale.price == pytest.approx((4 * 0.55 + 6 * 0.50) / 10)
+    assert [r[0] for r in rows] == ["SELL"]
 
-    assert client.orders == [("btc-yes", 0.55, "SELL", 10.0)]
-    assert rows == [("SELL", "Portfolio", "btc-yes", {
-        "success": True, "response": {"orderID": "s1"}, "price": 0.55, "shares": 10.0,
-    })]
+
+def test_sell_with_no_bid_at_the_floor_posts_nothing():
+    client = StubClobClient(bids=((0.49, 100.0),))
+
+    sale = _venue(client).sell("btc-yes", 10.0, price=0.55, min_price=0.50)
+
+    assert sale.shares == 0.0
+    assert client.orders == []
+
+
+def test_sell_with_an_unreadable_book_still_posts_and_prices_at_the_floor():
+    client = StubClobClient(order_response={"orderID": "s1"}, filled={"s1": 10.0}, bids=RuntimeError("down"))
+
+    sale = _venue(client).sell("btc-yes", 10.0, price=0.55, min_price=0.50)
+
+    assert (sale.shares, sale.price) == (10.0, 0.50)
+
+
+@pytest.mark.parametrize("status", [RuntimeError("down"), "delayed"])
+def test_sell_whose_fill_cant_be_read_hands_back_the_order(status):
+    client = StubClobClient(order_response={"orderID": "s1"})
+
+    def get_order(order_id):
+        if isinstance(status, Exception):
+            raise status
+        return {"status": status, "size_matched": "0"}
+    client.get_order = get_order
+
+    assert _venue(client).sell("btc-yes", 10.0, price=0.55) == LimitOrder(id="s1", token_id="btc-yes")
 
 
 def test_sell_rejected_order_reports_failure_and_logs_sell_error():

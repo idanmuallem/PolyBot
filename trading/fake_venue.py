@@ -16,8 +16,9 @@ fail_cancels() / restore_cancels() make cancels fail. `cancelled` lists
 the order ids cancelled. cancel_on_exchange() takes an order off the book
 without the engine asking.
 
-Resting sells (live again): after rest_sells(), sell() places a resting
-order and returns it; the same fill_resting() and cancel controls apply.
+Sells are fill-and-kill down to min_price; limit_depth() also caps what the
+bids take. While order reads fail, sell() returns the order instead of what
+it sold.
 
 Resting limit buys: after rest_limit_buys(), a limit order on that token
 stays on the book part filled (the live CLOB) instead of filling and
@@ -36,6 +37,7 @@ from core.models import Position
 from trading.venue import (
     FillReasons, LimitOrder, MarketRef, PositionsUnavailable, Resolution, log_paper_buy,
     log_paper_sell, log_placement_failed, most_fee_on_buy, normalize_side, report_resolution,
+    SellFill,
 )
 
 MIN_ORDER_USD = 1.0  # same floor pm_trader enforces
@@ -43,7 +45,7 @@ MIN_ORDER_USD = 1.0  # same floor pm_trader enforces
 
 @dataclass
 class _Resting:
-    """An order resting on the book (rest_buys(), rest_sells())."""
+    """A buy resting on the book (rest_buys()), or a sale whose fill is read later."""
     market: MarketRef
     side: str
     shares: float
@@ -51,7 +53,6 @@ class _Resting:
     filled: float = 0.0
     open: bool = True
     arbitrage: bool = False      # placed with place_limit_buy()
-    selling: bool = False        # a sell order
     at_poll: float = 0.0         # shares that match at the next poll
     at_cancel: float = 0.0       # shares that match as the cancel arrives
     cancelled_by_exchange: bool = False
@@ -83,7 +84,6 @@ class FakeVenue:
         self._order_ids = itertools.count(1)
         self._positions_readable = True
         self._rest_buys = False
-        self._rest_sells: Optional[tuple] = None      # (at_poll, at_cancel)
         self._resting: Dict[str, _Resting] = {}       # order id -> resting buy
         self._cancels_fail = False
         self._order_reads_fail = False
@@ -109,8 +109,8 @@ class FakeVenue:
         self._winners[market] = normalize_side(winning_side)
 
     def limit_depth(self, market: MarketRef, side: str, shares: float) -> None:
-        """Only *shares* are on offer to a limit order: it fills that much
-        at most and is then closed (fill-and-kill, as paper)."""
+        """Only *shares* are there to be taken, by a limit buy or a sale:
+        either fills that much at most and is then closed (fill-and-kill)."""
         self._depth[market.token_for(side)] = float(shares)
 
     def rest_limit_buys(self, market: MarketRef, side: str, matched: float, at_cancel: float = 0.0) -> None:
@@ -137,23 +137,14 @@ class FakeVenue:
         """From now on buy() rests on the book, as a live GTC order does."""
         self._rest_buys = True
 
-    def rest_sells(self, matched: float = 0.0, at_cancel: float = 0.0) -> None:
-        """From now on sell() rests on the book: *matched* shares of each
-        order match at its first poll, and *at_cancel* more as the cancel
-        arrives."""
-        self._rest_sells = (float(matched), float(at_cancel))
-
     def fill_resting(self, order: LimitOrder, shares: float) -> None:
-        """*shares* of a resting order match (nothing, once it's cancelled)."""
+        """*shares* of a resting buy match (nothing, once it's cancelled)."""
         resting = self._resting[order.id]
         if not resting.open:
             return
         shares = min(float(shares), resting.shares - resting.filled)
-        if resting.selling:
-            self._take_from_holding(order.token_id, shares, resting.price)
-        else:
-            self._add_holding(resting.market, resting.side, shares, shares * resting.price, resting.arbitrage)
-            self._cash -= shares * resting.price
+        self._add_holding(resting.market, resting.side, shares, shares * resting.price, resting.arbitrage)
+        self._cash -= shares * resting.price
         resting.filled += shares
         if resting.filled >= resting.shares - 1e-9:
             resting.open = False
@@ -206,39 +197,37 @@ class FakeVenue:
             return self._rest_buy(market, side, float(usd), price)
         return self._fill_buy(market, side, float(usd), max_price=None, arbitrage=False) > 0
 
-    def sell(self, token_id: str, shares: float, price=None, log_func=None):
+    def sell(self, token_id: str, shares: float, price=None, log_func=None, min_price=None):
         log_paper_sell(log_func, str(token_id), shares, price)
-        limit_price = price
-        holding = self._holdings.get(str(token_id))
-        price = self._prices.get(str(token_id))
+        token_id = str(token_id)
+        holding = self._holdings.get(token_id)
+        bid = self._prices.get(token_id)
         shares = float(shares)
-        if holding is None or price is None or shares <= 0 or shares > holding.shares + 1e-9:
+        if holding is None or bid is None or shares <= 0 or shares > holding.shares + 1e-9:
             return False
         if self._market_closed(holding.market):
             return False
-        if self._rest_sells is not None:
-            order_id = f"rest-{next(self._order_ids)}"
-            at_poll, at_cancel = self._rest_sells
-            self._resting[order_id] = _Resting(
-                market=holding.market, side=holding.side, shares=shares,
-                price=float(limit_price or price), selling=True, at_poll=at_poll, at_cancel=at_cancel,
-            )
-            return LimitOrder(id=order_id, token_id=str(token_id))
-        self._take_from_holding(str(token_id), shares, price)
-        return True
-
-    def _take_from_holding(self, token_id: str, shares: float, price: float) -> None:
-        holding = self._holdings[token_id]
-        proceeds = shares * price
-        schedule = fee_schedule_or_assumed(holding.market.fee_schedule, str(token_id))
-        self._cash += proceeds - schedule.fee(price, shares)
+        if min_price is not None and bid < min_price - 1e-9:
+            return SellFill(0.0, min_price)
+        market, side = holding.market, holding.side
+        shares = min(shares, self._depth.get(token_id, shares))
+        proceeds = shares * bid
+        schedule = fee_schedule_or_assumed(market.fee_schedule, token_id)
+        self._cash += proceeds - schedule.fee(bid, shares)
         remaining = holding.shares - shares
         if remaining <= 1e-9:
-            del self._holdings[str(token_id)]
+            del self._holdings[token_id]
         else:
             holding.cost *= remaining / holding.shares
             holding.shares = remaining
-        self.fills.append(("sell", str(token_id), shares, proceeds))
+        self.fills.append(("sell", token_id, shares, proceeds))
+        if not self._order_reads_fail:
+            return SellFill(shares, bid)
+        order_id = f"sale-{next(self._order_ids)}"
+        self._resting[order_id] = _Resting(
+            market=market, side=side, shares=shares, price=bid, filled=shares, open=False,
+        )
+        return LimitOrder(id=order_id, token_id=token_id, details={"price": bid})
 
     def place_limit_buy(
         self, market: MarketRef, side: str, usd: float, limit_price: float,

@@ -30,8 +30,8 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from core.fees import FeeSchedule, fee_schedule_or_assumed
 from core.models import Position
 from trading.venue import (
-    FillReasons, LimitOrder, MarketRef, PositionsUnavailable, Resolution, log_paper_buy, log_paper_sell,
-    log_placement_failed, most_fee_on_buy, normalize_side, report_resolution,
+    FillReasons, LimitOrder, MarketRef, PositionsUnavailable, Resolution, SellFill, log_paper_buy,
+    log_paper_sell, log_placement_failed, most_fee_on_buy, normalize_side, report_resolution,
 )
 
 logger = logging.getLogger(__name__)
@@ -206,7 +206,10 @@ class PaperVenue:
     def sell(
         self, token_id: str, shares: float,
         price: Optional[float] = None, log_func: Optional[Callable] = None,
-    ) -> bool:
+        min_price: Optional[float] = None,
+    ) -> "SellFill | bool":
+        """pm_trader's market sell has no price floor, so with *min_price*
+        only as many shares are sold as the book bids at or above it."""
         log_paper_sell(log_func, str(token_id), shares, price)
         mapping = self._token_map.get(str(token_id))
         if not mapping:
@@ -215,7 +218,15 @@ class PaperVenue:
         slug_or_id, outcome = mapping
 
         try:
-            result = self.engine.sell(slug_or_id, outcome, float(shares))
+            quantity = float(shares)
+            if min_price is not None:
+                market = self.engine.api.get_market(slug_or_id)
+                book = self.engine.api.get_order_book(market.get_token_id(outcome))
+                depth = sum(level.size for level in book.bids if level.price >= min_price - 1e-9)
+                if not market.closed and depth <= 0:
+                    return SellFill(0.0, float(min_price))
+                quantity = min(quantity, depth) if depth > 0 else quantity
+            result = self.engine.sell(slug_or_id, outcome, quantity, order_type="fak")
         except Exception as exc:
             logger.warning(f"[PAPER] Sell failed for {slug_or_id} {outcome}: {exc}")
             return False
@@ -226,10 +237,10 @@ class PaperVenue:
         fee = self._charge_fee(str(token_id), result.trade.avg_price, result.trade.shares)
         self._invalidate_positions()
         logger.info(
-            f"[PAPER] SELL {outcome.upper()} {float(shares):.4f} shares -> "
+            f"[PAPER] SELL {outcome.upper()} {result.trade.shares:.4f} shares -> "
             f"${result.trade.amount_usd:.2f} @ ${result.trade.avg_price:.4f} (fee=${fee:.4f})"
         )
-        return True
+        return SellFill(float(result.trade.shares), float(result.trade.avg_price))
 
     # Limit orders: arbitrage legs use these instead of buy(). buy() walks
     # the book at whatever price fills the full amount; a limit order caps

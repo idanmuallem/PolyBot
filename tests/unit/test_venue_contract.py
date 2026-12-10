@@ -99,7 +99,7 @@ def test_sell_closes_position_immediately_and_credits_cash(venue_and_exchange):
     assert _position(venue, "btc-yes") is not None  # prime any position cache
     exchange.set_price(BTC, "YES", 0.50)
 
-    assert venue.sell("btc-yes", 50.0) is True
+    assert venue.sell("btc-yes", 50.0).shares == pytest.approx(50.0)
 
     assert _position(venue, "btc-yes") is None
     assert venue.cash() == pytest.approx(980.0 + 25.0)
@@ -122,7 +122,7 @@ def test_repeated_sell_of_closed_position_fails(venue_and_exchange):
     exchange.list_market(BTC, yes_price=0.40)
     venue.buy(BTC, "YES", 20.0)
 
-    assert venue.sell("btc-yes", 50.0) is True
+    assert venue.sell("btc-yes", 50.0).shares == pytest.approx(50.0)
     cash_after_first = venue.cash()
     assert venue.sell("btc-yes", 50.0) is False
     assert venue.cash() == pytest.approx(cash_after_first)
@@ -133,7 +133,7 @@ def test_partial_sell_keeps_the_rest(venue_and_exchange):
     exchange.list_market(BTC, yes_price=0.40)
     venue.buy(BTC, "NO", 30.0)
 
-    assert venue.sell("btc-no", 20.0) is True
+    assert venue.sell("btc-no", 20.0).shares == pytest.approx(20.0)
 
     assert _position(venue, "btc-no").shares == pytest.approx(30.0)
 
@@ -336,7 +336,7 @@ def test_buy_and_sale_each_pay_the_markets_fee_out_of_cash(venue_and_exchange, r
     assert venue.buy(market, "YES", 50.0) is True
     assert venue.cash() == pytest.approx(START_CASH - 50.0 - fee)
 
-    assert venue.sell("btc-yes", 100.0) is True
+    assert venue.sell("btc-yes", 100.0).shares == pytest.approx(100.0)
     assert venue.cash() == pytest.approx(START_CASH - 2 * fee)
 
 
@@ -375,3 +375,14 @@ def test_a_limit_buy_whose_fee_does_not_fit_in_cash_does_not_fill(venue_and_exch
 
     assert venue.cash() == pytest.approx(START_CASH)
     assert venue.open_positions() == []
+
+
+def test_a_sale_never_goes_below_its_floor(venue_and_exchange):
+    venue, exchange = venue_and_exchange
+    exchange.list_market(BTC, yes_price=0.50)
+    venue.buy(BTC, "YES", 25.0)
+
+    assert venue.sell("btc-yes", 50.0, price=0.60, min_price=0.55).shares == 0.0
+    assert [p.shares for p in venue.open_positions()] == [pytest.approx(50.0)]
+
+    assert venue.sell("btc-yes", 50.0, price=0.52, min_price=0.50).shares == pytest.approx(50.0)

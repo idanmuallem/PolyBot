@@ -110,8 +110,8 @@ SHARE_TOLERANCE = 0.02
 
 @dataclass(frozen=True)
 class LimitOrder:
-    """A resting limit order as handed back by Venue.place_limit_buy(), or by
-    buy() / sell() where the venue's orders rest on the book.
+    """A limit order as handed back by Venue.place_limit_buy(), by buy() where
+    buys rest on the book, or by sell() while its fill is unread.
 
     id is unique per venue; token_id is the token the order trades. details
     is adapter-private data needed to poll the order later.
@@ -120,6 +120,32 @@ class LimitOrder:
     id: Any
     token_id: str
     details: Dict[str, Any] = field(default_factory=dict, compare=False)
+
+
+@dataclass(frozen=True)
+class SellFill:
+    """What a sale sold, known there and then. shares is 0.0 when no bid was
+    at or above the floor: the market is there, nothing was taken. price is
+    the average per share (None: the price the caller saw)."""
+
+    shares: float
+    price: Optional[float] = None
+
+
+def bid_average(bids: Sequence[tuple], shares: float, min_price: float) -> float:
+    """The average price of selling *shares* into *bids* [(price, size)],
+    best first, never below *min_price* (also what any shares the bids don't
+    cover are taken at)."""
+    left, proceeds = float(shares), 0.0
+    for price, size in sorted(bids, reverse=True):
+        if price < min_price or left <= 0:
+            break
+        take = min(left, size)
+        proceeds += take * price
+        left -= take
+    if shares <= 0:
+        return float(min_price)
+    return (proceeds + left * min_price) / float(shares)
 
 
 @dataclass(frozen=True)
@@ -292,10 +318,15 @@ class Venue(Protocol):
     def sell(
         self, token_id: str, shares: float,
         price: Optional[float] = None, log_func: Optional[Callable] = None,
-    ) -> "bool | LimitOrder":
-        """Sell *shares* of *token_id*. Falsy unless the order landed: True
-        when it sold there and then, or the resting LimitOrder where the
-        venue's sells rest on the book (live), followed like buy()'s."""
+        min_price: Optional[float] = None,
+    ) -> "bool | SellFill | LimitOrder":
+        """Sell up to *shares* of *token_id* into the bids at or above
+        *min_price*, fill-and-kill: nothing is left resting. *price* is the
+        per-share price the caller saw.
+
+        False when the order was refused; a SellFill with what sold; or the
+        LimitOrder when it was accepted but its fill can't be read yet (read
+        it with poll_limit_orders())."""
 
     def place_limit_buy(
         self, market: MarketRef, side: str, usd: float, limit_price: float,

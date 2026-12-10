@@ -1,3 +1,4 @@
+from tests.venue_harness import SOLD_ALL
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
@@ -66,7 +67,7 @@ def test_take_profit_triggered():
     pm, bridge, executor = _make_pm()
     pos = _pos(pnl_ratio=0.25, token_id="take_tok")
     executor.get_open_positions.side_effect = [[pos], []]
-    executor.sell_position.return_value = True
+    executor.sell_position.return_value = SOLD_ALL
 
     log_levels = []
     pm.manage_portfolio(lambda level, *a, **kw: log_levels.append(level))
@@ -81,7 +82,7 @@ def test_take_profit_logs_initial_price_for_per_share_pnl():
     pm, bridge, executor = _make_pm()
     pos = _pos(pnl_ratio=0.25, token_id="take_tok", price=0.50)  # initial_price=0.40 (fixture default)
     executor.get_open_positions.side_effect = [[pos], []]
-    executor.sell_position.return_value = True
+    executor.sell_position.return_value = SOLD_ALL
 
     payloads = []
     pm.manage_portfolio(lambda level, asset_type, token_id, payload: payloads.append((level, payload)))
@@ -95,7 +96,7 @@ def test_stop_loss_triggered():
     pm, bridge, executor = _make_pm()
     pos = _pos(pnl_ratio=-0.60, token_id="stop_tok")
     executor.get_open_positions.side_effect = [[pos], []]
-    executor.sell_position.return_value = True
+    executor.sell_position.return_value = SOLD_ALL
 
     log_levels = []
     pm.manage_portfolio(lambda level, *a, **kw: log_levels.append(level))
@@ -135,7 +136,7 @@ def test_exit_position_retry_count_resets_after_a_successful_sell():
     executor.sell_position.return_value = False
     for _ in range(MAX_EXIT_ATTEMPTS - 1):
         pm._exit_position(pos, "STOP-LOSS", -0.5, {}, log_func)
-    executor.sell_position.return_value = True
+    executor.sell_position.return_value = SOLD_ALL
     pm._exit_position(pos, "STOP-LOSS", -0.5, {}, log_func)
 
     executor.sell_position.return_value = False
@@ -195,7 +196,7 @@ def test_successful_live_exit_never_logs_expired():
     executor.venue.settles_resolutions = False
     executor.venue.snapshots_equity = False
     pos = _pos(pnl_ratio=-0.60, token_id="stop_tok")
-    executor.sell_position.return_value = True
+    executor.sell_position.return_value = SOLD_ALL
 
     log_levels = []
     def log_func(level, *a, **kw):
@@ -212,7 +213,7 @@ def test_successful_live_exit_never_logs_expired():
 def test_loss_type_exit_sets_cooldown(level):
     pm, bridge, executor = _make_pm()
     pos = _pos(pnl_ratio=-0.30, token_id="churny_tok")
-    executor.sell_position.return_value = True
+    executor.sell_position.return_value = SOLD_ALL
 
     assert pm.gate.exit_cooldown_until("churny_tok") is None
     pm._exit_position(pos, level, -0.5, {}, lambda *a, **kw: None)
@@ -228,7 +229,7 @@ def test_take_profit_exit_does_not_set_cooldown():
     re-entering it afterward is a legitimate trade, not churn."""
     pm, bridge, executor = _make_pm()
     pos = _pos(pnl_ratio=0.25, token_id="tp_tok")
-    executor.sell_position.return_value = True
+    executor.sell_position.return_value = SOLD_ALL
 
     pm._exit_position(pos, "TAKE-PROFIT", 0.20, {}, lambda *a, **kw: None)
 
@@ -251,7 +252,7 @@ def test_failed_sell_does_not_set_cooldown():
 def test_exit_cooldown_expires_and_is_pruned():
     pm, bridge, executor = _make_pm()
     pos = _pos(pnl_ratio=-0.30, token_id="churny_tok")
-    executor.sell_position.return_value = True
+    executor.sell_position.return_value = SOLD_ALL
 
     with freeze_time("2026-06-02T00:00:00+00:00"):
         pm._exit_position(pos, "EV-CONVERGENCE", -0.10, {}, lambda *a, **kw: None)
@@ -271,7 +272,7 @@ def test_ev_convergence_triggered():
     # pnl within bounds but live_ev below min_hold_ev
     pos = _pos(pnl_ratio=0.05, live_ev=-0.15, token_id="ev_tok")
     executor.get_open_positions.side_effect = [[pos], []]
-    executor.sell_position.return_value = True
+    executor.sell_position.return_value = SOLD_ALL
 
     log_levels = []
     pm.manage_portfolio(lambda level, *a, **kw: log_levels.append(level))
@@ -299,7 +300,7 @@ def test_wang_edge_decay_triggers_exit(ledger):
     pos = _pos(pnl_ratio=0.05, live_ev=0.0, token_id="decayed_tok", price=0.6212104251426875)
     _enter(ledger, "decayed_tok", pre_prob=0.55)
     executor.get_open_positions.side_effect = [[pos], []]
-    executor.sell_position.return_value = True
+    executor.sell_position.return_value = SOLD_ALL
 
     log_levels = []
     pm.manage_portfolio(lambda level, *a, **kw: log_levels.append(level))
@@ -337,7 +338,7 @@ def test_arbitrage_position_skipped_entirely_when_disabled(ledger):
     _enter(ledger, "arb_tok", strategy="arbitrage", asset_type="Arbitrage::EventSum")
     _enter(ledger, "crypto_tok", asset_type="Crypto::BTCUSDT")
     executor.get_open_positions.side_effect = [[arb_pos, crypto_pos], []]
-    executor.sell_position.return_value = True
+    executor.sell_position.return_value = SOLD_ALL
 
     log_calls = []
     pm.manage_portfolio(lambda level, asset_type, token_id, payload: log_calls.append((level, token_id)))
@@ -362,7 +363,7 @@ def test_arbitrage_position_processed_normally_when_enabled(ledger):
     arb_pos = _pos(pnl_ratio=0.99, token_id="arb_tok")
     _enter(ledger, "arb_tok", strategy="arbitrage", asset_type="Arbitrage::EventSum")
     executor.get_open_positions.side_effect = [[arb_pos], []]
-    executor.sell_position.return_value = True
+    executor.sell_position.return_value = SOLD_ALL
 
     log_levels = []
     pm.manage_portfolio(lambda level, *a, **kw: log_levels.append(level))
@@ -392,7 +393,7 @@ def test_take_profit_still_wins_over_decayed_edge(ledger):
     pos = _pos(pnl_ratio=0.25, live_ev=0.0, token_id="tp_tok", price=0.6212104251426875)
     _enter(ledger, "tp_tok", pre_prob=0.55)
     executor.get_open_positions.side_effect = [[pos], []]
-    executor.sell_position.return_value = True
+    executor.sell_position.return_value = SOLD_ALL
 
     log_levels = []
     pm.manage_portfolio(lambda level, *a, **kw: log_levels.append(level))
@@ -412,7 +413,7 @@ def test_wang_edge_decay_translates_no_side_probability(ledger):
                price=0.7603411908017963, side="NO")
     _enter(ledger, "no_tok", side="NO", pre_prob=0.30)
     executor.get_open_positions.side_effect = [[pos], []]
-    executor.sell_position.return_value = True
+    executor.sell_position.return_value = SOLD_ALL
 
     log_levels = []
     pm.manage_portfolio(lambda level, *a, **kw: log_levels.append(level))
@@ -502,7 +503,7 @@ def test_cull_weak_position(ledger):
     pos = _pos(pnl_ratio=0.0, token_id="weak_tok", price=0.50, shares=10.0, value=5.0)
     _enter(ledger, "weak_tok", post_prob=0.10)
     executor.get_open_positions.return_value = [pos]
-    executor.sell_position.return_value = True
+    executor.sell_position.return_value = SOLD_ALL
 
     freed = pm.optimize_for_candidate(
         new_candidate_ev=0.55, min_improvement=0.10, log_func=lambda *a, **kw: None
@@ -536,7 +537,7 @@ def test_free_up_capital_sells_weakest_first():
     pos_strong = _pos(pnl_ratio=-0.10, token_id="strong", price=0.50, shares=10.0, value=5.0)
     pos_weak = _pos(pnl_ratio=-0.30, token_id="weak", price=0.50, shares=10.0, value=5.0)
     executor.get_open_positions.return_value = [pos_strong, pos_weak]
-    executor.sell_position.return_value = True
+    executor.sell_position.return_value = SOLD_ALL
 
     sold_tokens = []
     pm.free_up_capital(
@@ -577,7 +578,7 @@ def test_cull_and_swap_sales_start_the_post_exit_cooldown(ledger, path):
     pm, bridge, executor = _make_pm(ledger=ledger)
     _enter(ledger, "weak_tok", post_prob=0.50)
     executor.get_open_positions.return_value = [_pos(pnl_ratio=-0.10, token_id="weak_tok")]
-    executor.sell_position.return_value = True
+    executor.sell_position.return_value = SOLD_ALL
 
     if path == "cull":
         pm.optimize_for_candidate(new_candidate_ev=1.0, log_func=lambda *a: None)

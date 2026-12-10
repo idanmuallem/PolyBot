@@ -15,7 +15,7 @@ from typing import Optional, Dict, Any, Callable, List
 from core.models import MarketData, Position, PRICE_FLOOR, PRICE_CEILING
 from core.trading_config import TradingConfig
 from trading.venue import (
-    LimitOrder, MarketRef, Venue, normalize_side, order_is_done, side_price, whole_cent_shares,
+    LimitOrder, MarketRef, SellFill, Venue, normalize_side, order_is_done, side_price, whole_cent_shares,
 )
 
 
@@ -108,15 +108,17 @@ class TradeExecutor:
 
     def sell_position(
         self, token_id: str, shares: float, price: float, log_func: Callable,
-    ) -> "bool | LimitOrder":
-        """Sell an existing position on the active venue. True only if the
-        sale landed (the sale is recorded on True, so a sale that kept failing
-        used to be "sold" every tick, 6a06f35), the resting LimitOrder where
-        the venue's sells rest on the book (see Venue.sell()), else False.
-        Exits go through trading/sell_orders.py, which follows that order."""
+        min_price: Optional[float] = None,
+    ) -> "bool | SellFill | LimitOrder":
+        """Sell an existing position on the active venue: what Venue.sell()
+        answers, and False for anything else (a sale that kept failing used to
+        be "sold" every tick, 6a06f35). Exits go through
+        trading/sell_orders.py, which records what sold."""
         try:
-            placed = self.venue.sell(token_id, shares, price=price, log_func=log_func)
-            return placed if isinstance(placed, LimitOrder) else bool(placed)
+            placed = self.venue.sell(
+                token_id, shares, price=price, log_func=log_func, min_price=min_price,
+            )
+            return placed if isinstance(placed, (SellFill, LimitOrder)) else False
         except Exception as exc:
             logging.warning(f"[VENUE] Sell failed (non-fatal to pipeline): {exc}")
             return False
