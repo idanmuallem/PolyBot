@@ -46,6 +46,7 @@ _SCHEMA = (
         wang_edge     REAL,
         group_id      TEXT,
         order_id      TEXT,
+        order_cancelled INTEGER,
         opened_at     TEXT NOT NULL,
         closed_at     TEXT,
         status        TEXT NOT NULL DEFAULT 'open',
@@ -84,6 +85,7 @@ _ADDED_COLUMNS = (
     ("positions", "group_id", "TEXT"),
     ("trades", "group_id", "TEXT"),
     ("positions", "order_id", "TEXT"),
+    ("positions", "order_cancelled", "INTEGER"),
 )
 
 
@@ -107,6 +109,8 @@ class Holding:
     # The entry's resting order while what it filled is still unknown (a
     # live buy is a GTC limit order); None once settled, or for a fill.
     order_id: Optional[str] = None
+    # The venue acknowledged a cancel of order_id; only its fill is unread.
+    order_cancelled: bool = False
 
 
 def _now() -> str:
@@ -167,13 +171,14 @@ class Ledger:
         market_name: Optional[str] = None, pre_prob: Optional[float] = None,
         post_prob: Optional[float] = None, wang_edge: Optional[float] = None,
         group_id: Optional[str] = None, order_id: Optional[str] = None,
-        at: Optional[str] = None,
+        order_cancelled: bool = False, at: Optional[str] = None,
     ) -> int:
         """Record an entry fill. Returns the position id. group_id ties an
         arbitrage leg to its basket; the position's later sales and its
         resolution inherit it. order_id is the entry's resting order, when
         the venue's buy rests on the book instead of filling at once; see
-        settle_entry_order(). `at` overrides the recorded time
+        settle_entry_order(); order_cancelled says the venue already
+        acknowledged cancelling it. `at` overrides the recorded time
         ("YYYY-MM-DD HH:MM:SS"; default now)."""
         ts = at or _now()
         side = str(side or "").upper() or None
@@ -181,10 +186,10 @@ class Ledger:
             cur = conn.execute(
                 "INSERT INTO positions (venue, strategy, token_id, condition_id, side, asset_type, "
                 "market_name, shares, entry_price, pre_prob, post_prob, wang_edge, group_id, order_id, "
-                "opened_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "order_cancelled, opened_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (venue, strategy, str(token_id), condition_id, side, asset_type, market_name,
                  float(shares), float(price), pre_prob, post_prob, wang_edge, group_id,
-                 (str(order_id) if order_id is not None else None), ts),
+                 (str(order_id) if order_id is not None else None), int(bool(order_cancelled)), ts),
             )
             position_id = int(cur.lastrowid)
             conn.execute(
@@ -250,25 +255,43 @@ class Ledger:
             same_venue=True,
         )
 
-    def settle_entry_order(self, *, token_id: str, venue: str, filled_shares: float) -> Optional[str]:
+    def ordered_shares(self, token_id: str, venue: str) -> Optional[float]:
+        """The size of the entry behind the open holding for token_id on
+        *venue*, sales since included; None if nothing is open there."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT t.shares FROM positions p JOIN trades t ON t.position_id = p.id AND t.kind = 'BUY' "
+                "WHERE p.token_id = ? AND p.venue = ? AND p.status = 'open' ORDER BY p.id DESC LIMIT 1",
+                (str(token_id), venue),
+            ).fetchone()
+        return float(row[0]) if row else None
+
+    def settle_entry_order(
+        self, *, token_id: str, venue: str, filled_shares: float, at: Optional[str] = None,
+    ) -> Optional[str]:
         """The open holding for token_id on *venue* had a resting entry
         order that is now done (cancelled or matched), with *filled_shares*
-        filled. Returns what that made of the entry:
+        filled in total, any since sold included. Returns what that made of
+        the entry:
 
           "unfilled" -- nothing filled: closed as unfilled (record_unfilled)
-          "partial"  -- kept at the filled shares; its BUY row says so too
+          "partial"  -- its BUY row now says the filled shares, and the
+                        holding keeps those not sold (closed if none)
           "filled"   -- kept as recorded
           None       -- nothing open on that venue
 
-        Either way the order is no longer followed (order_id cleared)."""
+        Either way the order is no longer followed (order_id cleared). `at`
+        is the time a holding closed here is recorded at (default now)."""
         holding = self._open_holding(token_id, venue)
         if holding is None:
             return None
-        filled = max(0.0, float(filled_shares))
+        ordered = self.ordered_shares(token_id, venue)
+        sold = ordered - holding.shares
+        filled = max(0.0, float(filled_shares), sold)  # what was sold had filled
         if filled <= 1e-9:
-            self.record_unfilled(token_id=token_id, venue=venue)
+            self.record_unfilled(token_id=token_id, venue=venue, at=at)
             return "unfilled"
-        partial = filled < holding.shares - 1e-9
+        partial = filled < ordered - 1e-9
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT id, entry_price FROM positions WHERE token_id = ? AND venue = ? "
@@ -276,7 +299,13 @@ class Ledger:
                 (str(token_id), venue),
             ).fetchone()
             if partial:
-                conn.execute("UPDATE positions SET shares = ?, order_id = NULL WHERE id = ?", (filled, row["id"]))
+                kept = filled - sold
+                sold_out = kept <= 1e-9
+                conn.execute(
+                    "UPDATE positions SET shares = ?, order_id = NULL, status = ?, closed_at = ? WHERE id = ?",
+                    (0.0 if sold_out else kept, "closed" if sold_out else "open",
+                     (at or _now()) if sold_out else None, row["id"]),
+                )
                 conn.execute(
                     "UPDATE trades SET shares = ?, amount_usd = ? WHERE position_id = ? AND kind = 'BUY'",
                     (filled, filled * float(row["entry_price"]), row["id"]),
@@ -544,5 +573,5 @@ def _holding(row) -> Holding:
         venue=row["venue"], strategy=row["strategy"], asset_type=row["asset_type"],
         market_name=row["market_name"], pre_prob=row["pre_prob"], post_prob=row["post_prob"],
         wang_edge=row["wang_edge"], opened_at=row["opened_at"], group_id=row["group_id"],
-        order_id=row["order_id"],
+        order_id=row["order_id"], order_cancelled=bool(row["order_cancelled"]),
     )

@@ -218,6 +218,17 @@ def test_a_simulated_venue_has_its_equity_snapshotted_by_the_engine(venue_and_ex
     assert venue.snapshots_equity is True
 
 
+def test_a_simulated_limit_order_closes_on_its_first_fill(venue_and_exchange):
+    """fills_and_kills: nothing is left resting once an order has filled."""
+    venue, exchange = venue_and_exchange
+    exchange.list_market(BTC, yes_price=0.40)
+    order = venue.place_limit_buy(BTC, "YES", 20.0, limit_price=0.40)
+    venue.poll_limit_orders([order])
+
+    assert venue.fills_and_kills is True
+    assert venue.cancel_limit_order(order) is False
+
+
 def test_resolution_leaves_open_markets_alone(venue_and_exchange):
     venue, exchange = venue_and_exchange
     exchange.list_market(BTC, yes_price=0.40)

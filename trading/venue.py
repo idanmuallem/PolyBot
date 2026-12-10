@@ -14,7 +14,8 @@ tests/unit/test_venue_contract.py; ClobVenue is tested against a stub client.
 Each adapter has a name, "paper" or "live": which one the engine trades on
 is the trading mode. The name only tags and labels; where Dry run and Live
 run behave differently, the difference is a Venue property
-(settles_resolutions, snapshots_equity), so no caller branches on the name.
+(settles_resolutions, snapshots_equity, fills_and_kills), so no caller
+branches on the name.
 """
 
 from __future__ import annotations
@@ -100,6 +101,11 @@ class PositionsUnavailable(RuntimeError):
     Distinct from holding nothing: open_positions() raises this instead of
     returning [], so no caller can mistake an outage for "no positions".
     It is the one ordinary failure the port raises."""
+
+
+# Share counts within this of each other agree: venues floor or round fills
+# to cents.
+SHARE_TOLERANCE = 0.02
 
 
 @dataclass(frozen=True)
@@ -190,6 +196,15 @@ def log_placement_failed(
         log_func("EXECUTION-ERROR", "Portfolio", token_id, {"reason": reason, **detail})
 
 
+def order_is_done(venue: "Venue", cancelled: bool, filled: float, ordered: float) -> bool:
+    """Whether a limit order of *ordered* shares can fill no further, given
+    that a cancel of it answered *cancelled* and it then read *filled*. A
+    cancel that failed proves nothing: the order may still be resting."""
+    if cancelled or filled >= ordered - SHARE_TOLERANCE:
+        return True
+    return venue.fills_and_kills and filled > 0
+
+
 def whole_cent_shares(usd: float, price: Optional[float]) -> Optional[float]:
     """Shares *usd* buys at *price*, floored to whole cents of a share (so
     never over budget); None without a price. The one share-rounding rule:
@@ -251,6 +266,10 @@ class Venue(Protocol):
     # True where nothing outside the engine records the account's equity
     # curve (paper), so the engine snapshots it (paper_snapshots).
     snapshots_equity: bool
+    # True where a limit order's first fill closes it, whatever is left
+    # unfilled (paper). False where the rest stays on the book until
+    # cancelled (live).
+    fills_and_kills: bool
 
     def cash(self) -> float:
         """Deployable cash."""

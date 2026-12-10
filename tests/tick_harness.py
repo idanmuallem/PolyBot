@@ -29,6 +29,7 @@ def live_fake(cash: float = 1000.0) -> FakeVenue:
     venue.name = "live"
     venue.settles_resolutions = False  # settles on-chain
     venue.snapshots_equity = False
+    venue.fills_and_kills = False      # a part-filled order keeps resting
     return venue
 
 
