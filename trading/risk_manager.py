@@ -1,9 +1,11 @@
 import time
+from datetime import datetime, timezone
 from typing import List, Optional
 
 from ui import data_manager
 
 from brains.pricing_engine import PricingEngine
+from trading import sell_orders
 from trading.correlation import CorrelationTracker
 from trading.gate import MAX_EXIT_ATTEMPTS, Gate, Ok
 from trading.venue import PositionsUnavailable
@@ -19,6 +21,8 @@ class PortfolioManager:
         # Ledger (trading/ledger.py): every confirmed sale and expiry made
         # here is recorded in it exactly once. None = not recording.
         self.ledger = ledger
+        # UTC clock for Ledger times; the pipeline hands over its own.
+        self.clock = lambda: datetime.now(timezone.utc)
         # Account (trading/account.py): the single source of cash. Sales
         # here never adjust cash themselves; free_up_capital re-reads it
         # after each sale. None (a bare test context) reads the Venue.
@@ -186,21 +190,11 @@ class PortfolioManager:
         """The active Venue's name: the venue tag for this module's Ledger rows."""
         return self.executor.venue.name
 
-    def _record_sale(self, position, reason: str) -> None:
-        """Record one confirmed sale of this position in the Ledger. Strategy
-        (crypto | arbitrage) and group_id come from the Ledger's own open
-        holding for the token."""
-        if self.ledger is None:
-            return
-        self.ledger.record_exit(
-            token_id=str(self._position_field(position, "token_id", "") or ""),
-            shares=float(self._position_field(position, "shares", 0.0) or 0.0),
-            price=float(self._position_field(position, "current_price", 0.0) or 0.0),
-            reason=reason,
-            venue=self._venue_name(),
-            entry_price=float(self._position_field(position, "initial_price", 0.0) or 0.0),
-            side=str(self._position_field(position, "side", "") or "") or None,
-        )
+    def _sell_pending(self) -> bool:
+        """A sell order is still resting on the active venue. Raising cash
+        waits for it, rather than selling position after position while the
+        first sale's cash is still on its way."""
+        return self.ledger is not None and bool(self.ledger.sell_orders(venue=self._venue_name()))
 
     def _liquidate_position_value(self, position, log_func) -> float:
         token_id = str(self._position_field(position, "token_id", "") or "")
@@ -212,16 +206,15 @@ class PortfolioManager:
             return 0.0
 
         try:
-            sold, gave_up = self._sell(position, "PORTFOLIO-CULL", log_func)
+            outcome, gave_up = self._sell(position, "PORTFOLIO-CULL", log_func)
         except Exception as exc:
             print(f"[PORTFOLIO-CULL] Liquidation failed for {token_id}: {exc}")
             return 0.0
 
         if gave_up:
             self._record_gave_up(position, log_func)
-        if not sold:
+        if outcome != sell_orders.SOLD:
             return 0.0
-        self._record_sale(position, "PORTFOLIO-CULL")
         return max(0.0, float(position_value))
 
     def _position_live_ev(self, position) -> float:
@@ -236,18 +229,28 @@ class PortfolioManager:
         return float(self.executor.get_balance())
 
     def _sell(self, position, reason: str, log_func):
-        """Sell a whole position if the Gate allows it, and report the
-        attempt back to the Gate. Returns (sold, gave_up): gave_up is True
-        on the failure that reaches the exit attempt cap. A refused exit is
-        not an attempt and returns (False, False)."""
+        """Sell a whole position if the Gate allows it, record what sold and
+        report the attempt back to the Gate. Returns (outcome, gave_up):
+        outcome is sell_orders.SOLD / RESTING / FAILED, and gave_up is True on
+        the failure that reaches the exit attempt cap. A refused exit is not
+        an attempt and returns (FAILED, False). Neither is a resting order:
+        the pipeline reports it once it knows what sold."""
         if not isinstance(self.gate.can_exit(position), Ok):
-            return False, False
-        token_id = str(self._position_field(position, "token_id", "") or "")
-        shares = float(self._position_field(position, "shares", 0.0) or 0.0)
-        current_price = float(self._position_field(position, "current_price", 0.0) or 0.0)
-        sold = bool(self.executor.sell_position(token_id, shares, current_price, log_func))
-        gave_up = self.gate.record_exit_attempt(position, sold=sold, reason=reason)
-        return sold, gave_up
+            return sell_orders.FAILED, False
+        outcome = sell_orders.sell(
+            self.executor, self.ledger, log_func,
+            token_id=str(self._position_field(position, "token_id", "") or ""),
+            shares=float(self._position_field(position, "shares", 0.0) or 0.0),
+            price=float(self._position_field(position, "current_price", 0.0) or 0.0),
+            reason=reason,
+            at=self.clock().astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+            entry_price=float(self._position_field(position, "initial_price", 0.0) or 0.0),
+            side=str(self._position_field(position, "side", "") or "") or None,
+        )
+        if outcome == sell_orders.RESTING:
+            return outcome, False
+        gave_up = self.gate.record_exit_attempt(position, sold=outcome == sell_orders.SOLD, reason=reason)
+        return outcome, gave_up
 
     def _exit_position(self, position, level: str, threshold: float, extra: dict, log_func) -> bool:
         """Sell a position and log the exit. Returns True if sold.
@@ -270,16 +273,16 @@ class PortfolioManager:
         # exit reason.
         initial_price = float(self._position_field(position, "initial_price", 0.0) or 0.0)
 
-        sold, gave_up = self._sell(position, level, log_func)
+        outcome, gave_up = self._sell(position, level, log_func)
+        sold = outcome == sell_orders.SOLD
 
-        if sold:
-            self._record_sale(position, level)
         log_func(level, "Portfolio", token_id, {
             "threshold": threshold,
             "shares": shares,
             "price": current_price,
             "initial_price": initial_price,
             "sold": sold,
+            **({"order_resting": True} if outcome == sell_orders.RESTING else {}),
             **({"gave_up_after_max_attempts": True} if gave_up else {}),
             **extra,
         })
@@ -287,7 +290,7 @@ class PortfolioManager:
         if gave_up:
             self._record_gave_up(position, log_func)
 
-        return bool(sold)
+        return sold
 
     def _record_gave_up(self, position, log_func) -> None:
         """Every exit path calls this on the failed sell that reaches the
@@ -335,7 +338,7 @@ class PortfolioManager:
         try:
             self.refresh_positions()
             open_positions = list(getattr(self.bridge, "current_portfolio", []) or [])
-            if not open_positions:
+            if not open_positions or self._sell_pending():
                 return 0.0
 
             freed_capital = 0.0
@@ -377,6 +380,8 @@ class PortfolioManager:
                             position, log_func or (lambda *a, **k: None)
                         )
                         if recovered <= 0.0:
+                            if self._sell_pending():
+                                break
                             continue
 
                         freed_capital += float(recovered)
@@ -407,6 +412,8 @@ class PortfolioManager:
 
         if self._cash() >= float(required_amount):
             return True
+        if self._sell_pending():
+            return False
 
         weakest_first = sorted(
             list(self.bridge.current_portfolio),
@@ -419,13 +426,14 @@ class PortfolioManager:
             current_price = float(position.current_price)
             position_value = float(getattr(position, "value", shares * current_price))
 
-            sold, gave_up = self._sell(position, "OPPORTUNITY-SWAP", log_func)
+            outcome, gave_up = self._sell(position, "OPPORTUNITY-SWAP", log_func)
             if gave_up:
                 self._record_gave_up(position, log_func)
-            if not sold:
+            if outcome == sell_orders.RESTING:
+                break
+            if outcome != sell_orders.SOLD:
                 continue
 
-            self._record_sale(position, "OPPORTUNITY-SWAP")
             cash = self._cash()
             log_func("OPPORTUNITY-SWAP", "Portfolio", token_id, {
                 "message": f"Liquidated {token_id} to free capital for high-EV trade.",

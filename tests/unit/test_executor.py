@@ -442,7 +442,9 @@ def test_live_sell_posts_a_sell_at_the_given_price():
     executor, client = _live_executor({})
     rows = []
 
-    assert executor.sell_position("tok1", 10.0, 0.55, log_func=lambda level, *a: rows.append(level)) is True
+    order = executor.sell_position("tok1", 10.0, 0.55, log_func=lambda level, *a: rows.append(level))
+
+    assert order.id == "order_tok1"  # accepted, not yet known to be filled
     assert client.orders == [("tok1", 0.55, "SELL", 10.0)]
     assert rows == ["SELL"]
 

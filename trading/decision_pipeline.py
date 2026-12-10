@@ -20,6 +20,7 @@ from core.fees import fee_schedule_or_assumed
 from core.models import PRICE_FLOOR, PRICE_CEILING, MarketData
 from core.wallet_context import WalletContext
 from core.polymarket_client import PolymarketClient
+from trading import sell_orders
 from trading.account import Account, Refused
 from trading.gate import Skip
 from trading.kelly import kelly_bet_size
@@ -170,6 +171,7 @@ class SequentialTradingPipeline:
         self.account.daily_reset(self.clock())
         ctx.account = self.account
         self.portfolio_manager.account = self.account
+        self.portfolio_manager.clock = self.clock
 
         self._sync_account()
         if float(getattr(self.bridge, "starting_balance", 0.0) or 0.0) <= 0.0:
@@ -481,8 +483,11 @@ class SequentialTradingPipeline:
         self.account.refresh()
 
         def _sell_back(signal, tid, shares, reason):
-            if self.executor.sell_position(tid, shares, signal.price, tagged_log):
-                self._record_arbitrage_sale(signal, tid, shares, reason)
+            sell_orders.sell(
+                self.executor, self.ledger, tagged_log, token_id=tid, shares=float(shares),
+                price=float(signal.price), reason=reason, at=self._stamp(), strategy="arbitrage",
+                side=signal.side, market_name=signal.market.market_name,
+            )
 
         # Cap the guaranteed-set size by the ALREADY-HELD legs' real share
         # counts too, not just this attempt's fills. A top-up buy is sized
@@ -1012,16 +1017,6 @@ class SequentialTradingPipeline:
             at=self._stamp(),
         )
 
-    def _record_arbitrage_sale(self, signal, token_id: str, shares: float, reason: str) -> None:
-        """Record a confirmed trim / unwind sale of an arbitrage leg."""
-        if self.ledger is None:
-            return
-        self.ledger.record_exit(
-            token_id=token_id, shares=float(shares), price=float(signal.price), reason=reason,
-            venue=self.venue.name, strategy="arbitrage", side=signal.side,
-            market_name=signal.market.market_name, at=self._stamp(),
-        )
-
     def _resolve_closed_markets(self) -> None:
         """Every 15 minutes, settle closed markets on every Venue this wallet
         holds (paper positions keep resolving while trading live), recording
@@ -1086,6 +1081,9 @@ class SequentialTradingPipeline:
             return
         self._positions_unavailable = False
 
+        # A resting sell order accounts for the difference until it is done.
+        selling = {o.token_id for o in self.ledger.sell_orders(venue=self.venue.name)}
+
         if self._settle_resting_entries():
             ledger_shares = {h.token_id: float(h.shares) for h in self.ledger.open_positions(venue=self.venue.name)}
 
@@ -1096,7 +1094,12 @@ class SequentialTradingPipeline:
             for t, n in ledger_shares.items()
             if t in venue_shares and abs(venue_shares[t] - n) > SHARE_TOLERANCE
         }
-        drift = {"venue_only": venue_only, "ledger_only": ledger_only, "share_mismatch": mismatch}
+        drift = {
+            kind: {t: v for t, v in found.items() if t not in selling}
+            for kind, found in (
+                ("venue_only", venue_only), ("ledger_only", ledger_only), ("share_mismatch", mismatch),
+            )
+        }
         signature = (self.venue.name, repr(sorted((k, repr(sorted(v.items()))) for k, v in drift.items())))
         previous = self._last_drift
         if any(drift.values()):
@@ -1182,6 +1185,38 @@ class SequentialTradingPipeline:
                 "reason": "entry order cancelled part filled",
             })
         return outcome
+
+    def _settle_resting_sells(self) -> None:
+        """Follow every resting sell order (trading/sell_orders.py), on every
+        Venue: switching mode must not leave one unfollowed. What matched is
+        recorded and logged as the exit it came from; the position is managed
+        again from this tick."""
+        if self.ledger is None:
+            return
+        for venue in self.venues.values():
+            for order in self.ledger.sell_orders(venue=venue.name):
+                cancel_rows = lambda level, asset_type, token_id, payload: self.log_func(  # noqa: E731
+                    level, asset_type, token_id, {"reason": "resting_sell_timeout", **payload},
+                )
+                try:
+                    sold = sell_orders.settle(venue, self.ledger, order, self.clock(), cancel_rows)
+                except Exception as exc:
+                    self.log_func("SYNC-WARN", "Pipeline", order.token_id, {
+                        "reason": "resting_sell_settle_failed", "order_id": order.order_id, "error": str(exc),
+                    })
+                    continue
+                if sold is None:
+                    continue
+                self.log_func(order.reason, "Portfolio", order.token_id, {
+                    "venue": venue.name, "order_id": order.order_id, "ordered_shares": order.shares,
+                    "shares": sold, "price": order.price, "initial_price": order.entry_price,
+                    "sold": sold > 0,
+                })
+                # An unfilled order isn't a failed attempt: the venue took it,
+                # so the market is still there. Arbitrage sell-backs don't go
+                # through the Gate.
+                if sold > 0 and not order.reason.startswith("ARBITRAGE-"):
+                    self.gate.record_exit_attempt({"token_id": order.token_id}, sold=True, reason=order.reason)
 
     def _record_resolution(self, resolved: dict, venue: str) -> None:
         """Record one market resolution reported by *venue* (see
@@ -1273,6 +1308,7 @@ class SequentialTradingPipeline:
         self._resolve_closed_markets()
 
         self._sync_account()
+        self._settle_resting_sells()
         self.portfolio_manager.manage_portfolio(self.log_func)  # exits always run, even while paused
         self._sync_account()
         account = self.account.snapshot()
