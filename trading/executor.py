@@ -12,7 +12,6 @@ import time
 from dataclasses import dataclass
 from typing import Optional, Dict, Any, Callable, List
 
-from core.fees import FeeSchedule
 from core.models import MarketData, Position, PRICE_FLOOR, PRICE_CEILING
 from core.trading_config import TradingConfig
 from trading.venue import LimitOrder, MarketRef, Venue, normalize_side, side_price, whole_cent_shares
@@ -79,29 +78,20 @@ class TradeExecutor:
 
     def execute_trade(
         self,
-        token_id: str,
+        market: MarketRef,
         current_poly_price: float,
         bet_amount: float,
         asset_type: str,
         side: str,
-        no_token_id: Optional[str],
         log_func: Callable,
-        condition_id: Optional[str] = None,
-        slug: Optional[str] = None,
-        fee_schedule: Optional[FeeSchedule] = None,
     ) -> "bool | LimitOrder":
         """Buy *bet_amount* of *side* on the active venue.
 
-        token_id/current_poly_price are the market's YES token and price;
-        side picks which outcome is bought. Falsy unless the order landed:
-        callers spend budget and trade count, and assume a position exists,
-        when it is truthy. A venue whose buys rest on the book returns the
-        resting LimitOrder (see Venue.buy())."""
-        market = MarketRef(
-            yes_token_id=str(token_id), no_token_id=no_token_id or None,
-            condition_id=condition_id or None, slug=slug or None,
-            fee_schedule=fee_schedule,
-        )
+        current_poly_price is the market's YES price; side picks which
+        outcome is bought. Falsy unless the order landed: callers spend budget
+        and trade count, and assume a position exists, when it is truthy. A
+        venue whose buys rest on the book returns the resting LimitOrder (see
+        Venue.buy())."""
         execution_side = normalize_side(side)
         try:
             placed = self.venue.buy(
@@ -275,10 +265,10 @@ class TradeExecutor:
         limits are the Account's (Account.reserve()), checked by the caller
         before sizing."""
         asset_type = market.asset_type
-        token_id = market.market_id
         execution_side = normalize_side(side)
 
-        execution_token_id = MarketRef.from_market(market).token_for(execution_side)
+        market_ref = MarketRef.from_market(market)
+        execution_token_id = market_ref.token_for(execution_side)
         execution_price = side_price(current_poly_price, execution_side)
         execution_fair_value = float(fair_value)
         if execution_side == "NO":
@@ -321,16 +311,12 @@ class TradeExecutor:
         })
 
         executed = self.execute_trade(
-            token_id=token_id,
+            market=market_ref,
             current_poly_price=float(current_poly_price),
             bet_amount=bet_amount_usd,
             asset_type=asset_type,
             side=execution_side,
-            no_token_id=getattr(market, "no_market_id", None),
             log_func=log_func,
-            condition_id=getattr(market, "condition_id", None),
-            slug=getattr(market, "slug", None),
-            fee_schedule=getattr(market, "fee_schedule", None),
         )
         if not executed:
             return None
