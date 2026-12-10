@@ -9,7 +9,8 @@ arbitrage basket both answer Ok or Skip(reason), from the same two facts:
 
 `can_exit(position)` answers Ok or Skip(reason) for every exit path
 (take-profit, stop-loss, edge decay, EV convergence, portfolio cull,
-opportunity swap, free-up-capital). Each path reports its sell attempt with
+opportunity swap, free-up-capital): a token whose sell order is still
+resting (Ledger) isn't sold again until that order is done. Each path reports its sell attempt with
 `record_exit_attempt`, which counts failures toward the attempt cap and
 starts the post-exit cooldown on a sale.
 
@@ -47,6 +48,7 @@ class Skip:
 ALREADY_OWNED = "already_owned_in_portfolio"
 EXIT_COOLDOWN = "exit_cooldown"
 EXIT_ATTEMPTS_EXHAUSTED = "exit_attempts_exhausted"
+SELL_ORDER_RESTING = "sell_order_resting"
 
 # A position whose market has disappeared (resolved/closed while still held)
 # can never sell. Without a cap it was retried every tick: one incident
@@ -140,6 +142,10 @@ class Gate:
         attempts = self._exit_attempts.get(token, 0)
         if token and attempts >= MAX_EXIT_ATTEMPTS:
             return Skip(EXIT_ATTEMPTS_EXHAUSTED, {"attempts": attempts})
+        if token and self._ledger is not None:
+            venue = self._venue_name_fn() if self._venue_name_fn is not None else None
+            if self._ledger.sell_orders(venue=venue, token_id=token):
+                return Skip(SELL_ORDER_RESTING)
         return Ok()
 
     def record_exit_attempt(self, position, sold: bool, reason: str) -> bool:

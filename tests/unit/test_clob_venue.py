@@ -141,11 +141,14 @@ def test_buy_without_a_price_places_nothing():
 
 # -- sell ---------------------------------------------------------------------
 
-def test_sell_posts_a_limit_sell_and_logs_sell():
+def test_sell_posts_a_limit_sell_and_hands_back_the_resting_order():
+    """A live sell is a GTC limit order: accepted is not filled."""
     client = StubClobClient(order_response={"orderID": "s1"})
     rows, log = _logger()
 
-    assert _venue(client).sell("btc-yes", 10.0, price=0.55, log_func=log) is True
+    order = _venue(client).sell("btc-yes", 10.0, price=0.55, log_func=log)
+
+    assert order == LimitOrder(id="s1", token_id="btc-yes")
 
     assert client.orders == [("btc-yes", 0.55, "SELL", 10.0)]
     assert rows == [("SELL", "Portfolio", "btc-yes", {
@@ -302,6 +305,13 @@ def test_poll_leaves_out_an_order_whose_status_cant_be_read():
     filled = venue.poll_limit_orders([LimitOrder(id=i, token_id="A") for i in ("L1", "L2", "L3")])
 
     assert filled == {"L1": 3.0}
+
+
+def test_poll_leaves_out_a_status_without_a_matched_size():
+    client = StubClobClient()
+    client.get_order = lambda order_id: {"error": "not found"}
+
+    assert _venue(client).poll_limit_orders([LimitOrder(id="L1", token_id="A")]) == {}
 
 
 def test_cancel_limit_order_cancels_on_the_clob():

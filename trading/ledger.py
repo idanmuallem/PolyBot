@@ -4,7 +4,7 @@ One owner for "what do I hold, what did it cost, and what did I make". Lives
 in the wallet's trades database alongside hunt_history, which goes back to
 being a diagnostics-only event log (see spec #12).
 
-Two tables:
+Three tables:
   positions — one row per position opened, with its entry details. Open
               until sold down to zero shares, resolved or expired.
   trades    — one row per trade event: an entry fill (BUY), a sale (SELL),
@@ -12,6 +12,8 @@ Two tables:
               (EXPIRED), or a live entry order that never filled
               (UNFILLED). Every row is tagged with venue (paper | live) and
               strategy tag (crypto | arbitrage).
+  sell_orders — one row per sell order resting on the book (live), until
+              what it sold is known (see trading/sell_orders.py).
 
 Authority split: the Venue is authoritative for share quantities and cash;
 the Ledger is authoritative for entry details, realized P&L and history.
@@ -77,6 +79,23 @@ _SCHEMA = (
         group_id      TEXT
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS sell_orders (
+        order_id      TEXT NOT NULL,
+        venue         TEXT NOT NULL,
+        token_id      TEXT NOT NULL,
+        shares        REAL NOT NULL,
+        price         REAL NOT NULL,
+        reason        TEXT NOT NULL,
+        strategy      TEXT,
+        entry_price   REAL,
+        side          TEXT,
+        market_name   TEXT,
+        placed_at     TEXT NOT NULL,
+        cancelled     INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (venue, order_id)
+    )
+    """,
 )
 
 # Columns added after a table first shipped: (table, column, type). Added by
@@ -111,6 +130,23 @@ class Holding:
     order_id: Optional[str] = None
     # The venue acknowledged a cancel of order_id; only its fill is unread.
     order_cancelled: bool = False
+
+
+@dataclass(frozen=True)
+class SellOrder:
+    """A sell order resting on the book, with what its sale is recorded with."""
+    order_id: str
+    venue: str
+    token_id: str
+    shares: float            # ordered
+    price: float             # per share, what the sale is recorded at
+    reason: str              # the exit path
+    strategy: Optional[str]
+    entry_price: Optional[float]
+    side: Optional[str]
+    market_name: Optional[str]
+    placed_at: str
+    cancelled: bool = False  # the venue acknowledged a cancel; only its fill is unread
 
 
 def _now() -> str:
@@ -314,12 +350,56 @@ class Ledger:
                 conn.execute("UPDATE positions SET order_id = NULL WHERE id = ?", (row["id"],))
         return "partial" if partial else "filled"
 
+    def add_sell_order(
+        self, *, order_id: str, venue: str, token_id: str, shares: float, price: float,
+        reason: str, placed_at: str, strategy: Optional[str] = None,
+        entry_price: Optional[float] = None, side: Optional[str] = None,
+        market_name: Optional[str] = None,
+    ) -> SellOrder:
+        """Remember a resting sell order. Nothing is sold yet."""
+        order = SellOrder(
+            order_id=str(order_id), venue=venue, token_id=str(token_id), shares=float(shares),
+            price=float(price), reason=reason, strategy=strategy, entry_price=entry_price,
+            side=side, market_name=market_name, placed_at=placed_at,
+        )
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO sell_orders (order_id, venue, token_id, shares, price, reason, strategy, "
+                "entry_price, side, market_name, placed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (order.order_id, venue, order.token_id, order.shares, order.price, reason, strategy,
+                 entry_price, side, market_name, placed_at),
+            )
+        return order
+
+    def mark_sell_order_cancelled(self, order: SellOrder) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE sell_orders SET cancelled = 1 WHERE venue = ? AND order_id = ?",
+                (order.venue, order.order_id),
+            )
+
+    def settle_sell_order(self, order: SellOrder, sold_shares: float, at: Optional[str] = None) -> None:
+        """The order can fill no further: forget it and, in the same
+        transaction, record the *sold_shares* it matched (none: no sale)."""
+        with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM sell_orders WHERE venue = ? AND order_id = ?",
+                (order.venue, order.order_id),
+            )
+            if sold_shares > 1e-9:
+                self._close(
+                    kind="SELL", token_id=order.token_id, shares=sold_shares, price=order.price,
+                    reason=order.reason, venue=order.venue, strategy=order.strategy,
+                    entry_price=order.entry_price, side=order.side, market_name=order.market_name,
+                    confirmed=True, at=at, same_venue=True, conn=conn,
+                )
+
     def _close(
         self, *, kind: str, token_id: str, shares: float, price: Optional[float],
         reason: Optional[str], venue: str, strategy: Optional[str],
         entry_price: Optional[float], side: Optional[str], market_name: Optional[str],
         confirmed: bool, at: Optional[str] = None, closed_status: Optional[str] = None,
-        same_venue: bool = False,
+        same_venue: bool = False, conn=None,
     ) -> int:
         ts = at or _now()
         shares = float(shares)
@@ -328,7 +408,7 @@ class Ledger:
         if same_venue:  # only the holding on this venue
             sql += "AND venue = ? "
             params += (venue,)
-        with self._connect() as conn:
+        with (self._connect() if conn is None else _Borrowed(conn)) as conn:
             row = conn.execute(sql + "ORDER BY id DESC LIMIT 1", params).fetchone()
 
             position_id = None
@@ -418,6 +498,20 @@ class Ledger:
         with self._connect() as conn:
             rows = conn.execute(sql + " ORDER BY id", params).fetchall()
         return [_holding(r) for r in rows]
+
+    def sell_orders(self, venue: Optional[str] = None, token_id: Optional[str] = None) -> list[SellOrder]:
+        """Sell orders still resting, or not yet known to be done."""
+        sql = "SELECT * FROM sell_orders WHERE 1 = 1"
+        params: tuple = ()
+        if venue is not None:
+            sql += " AND venue = ?"
+            params += (venue,)
+        if token_id is not None:
+            sql += " AND token_id = ?"
+            params += (str(token_id),)
+        with self._connect() as conn:
+            rows = conn.execute(sql + " ORDER BY placed_at", params).fetchall()
+        return [SellOrder(**{**dict(r), "cancelled": bool(r["cancelled"])}) for r in rows]
 
     def spent_on(self, day: str) -> float:
         """Total $ of entry fills recorded on `day` ("YYYY-MM-DD", the date

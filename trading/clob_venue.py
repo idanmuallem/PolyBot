@@ -229,16 +229,18 @@ class ClobVenue:
     def sell(
         self, token_id: str, shares: float,
         price: Optional[float] = None, log_func: Optional[Callable] = None,
-    ) -> bool:
-        """Post a limit SELL of *shares* at *price*. SELL / SELL-ERROR rows
-        go to log_func."""
+    ) -> "LimitOrder | bool":
+        """Post a limit SELL of *shares* at *price*: the resting order, or
+        False if it was refused. SELL (accepted, not necessarily filled) /
+        SELL-ERROR rows go to log_func."""
         log = log_func or _no_log
         if not price or float(price) <= 0:
             logger.warning(f"[LIVE] No price for {token_id} -- not placing a sell")
             return False
 
         order_resp = self._submit_order(str(token_id), float(price), SELL, float(shares))
-        if not is_valid_order_response(order_resp):
+        order_id = _order_id(order_resp) if is_valid_order_response(order_resp) else None
+        if order_id is None:  # without an id the order couldn't be followed
             error_payload = {
                 "error": "order_rejected_or_unconfirmed",
                 "response": order_resp, "price": price, "shares": shares,
@@ -250,7 +252,7 @@ class ClobVenue:
         log("SELL", "Portfolio", token_id, {
             "success": True, "response": order_resp, "price": price, "shares": shares,
         })
-        return True
+        return LimitOrder(id=order_id, token_id=str(token_id))
 
     def place_limit_buy(
         self, market: MarketRef, side: str, usd: float, limit_price: float,
@@ -285,10 +287,10 @@ class ClobVenue:
             except Exception as exc:
                 logger.warning(f"get_order failed for {order.id}: {exc}")
                 continue
-            if isinstance(status, dict):
-                filled[order.id] = _pick_float(
-                    status, "size_matched", "matched_size", "sizeMatched", "filled_size", "filledSize",
-                )
+            keys = ("size_matched", "matched_size", "sizeMatched", "filled_size", "filledSize")
+            # A status without a matched size (an error body) is unread, not zero.
+            if isinstance(status, dict) and any(status.get(k) is not None for k in keys):
+                filled[order.id] = _pick_float(status, *keys)
         return filled
 
     def fill_fee(self, order: LimitOrder, shares: float) -> float:

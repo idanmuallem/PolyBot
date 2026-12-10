@@ -106,12 +106,17 @@ class TradeExecutor:
             logging.warning(f"[VENUE] Buy failed (non-fatal to pipeline): {exc}")
             return False
 
-    def sell_position(self, token_id: str, shares: float, price: float, log_func: Callable) -> bool:
+    def sell_position(
+        self, token_id: str, shares: float, price: float, log_func: Callable,
+    ) -> "bool | LimitOrder":
         """Sell an existing position on the active venue. True only if the
-        sale landed: PortfolioManager._exit_position() records the sale on True,
-        so a sale that kept failing used to be "sold" every tick (6a06f35)."""
+        sale landed (the sale is recorded on True, so a sale that kept failing
+        used to be "sold" every tick, 6a06f35), the resting LimitOrder where
+        the venue's sells rest on the book (see Venue.sell()), else False.
+        Exits go through trading/sell_orders.py, which follows that order."""
         try:
-            return bool(self.venue.sell(token_id, shares, price=price, log_func=log_func))
+            placed = self.venue.sell(token_id, shares, price=price, log_func=log_func)
+            return placed if isinstance(placed, LimitOrder) else bool(placed)
         except Exception as exc:
             logging.warning(f"[VENUE] Sell failed (non-fatal to pipeline): {exc}")
             return False

@@ -110,9 +110,10 @@ SHARE_TOLERANCE = 0.02
 
 @dataclass(frozen=True)
 class LimitOrder:
-    """A resting limit order as handed back by Venue.place_limit_buy().
+    """A resting limit order as handed back by Venue.place_limit_buy(), or by
+    buy() / sell() where the venue's orders rest on the book.
 
-    id is unique per venue; token_id is the token the order buys. details
+    id is unique per venue; token_id is the token the order trades. details
     is adapter-private data needed to poll the order later.
     """
 
@@ -291,8 +292,10 @@ class Venue(Protocol):
     def sell(
         self, token_id: str, shares: float,
         price: Optional[float] = None, log_func: Optional[Callable] = None,
-    ) -> bool:
-        """Sell *shares* of *token_id*. True only if the sale landed."""
+    ) -> "bool | LimitOrder":
+        """Sell *shares* of *token_id*. Falsy unless the order landed: True
+        when it sold there and then, or the resting LimitOrder where the
+        venue's sells rest on the book (live), followed like buy()'s."""
 
     def place_limit_buy(
         self, market: MarketRef, side: str, usd: float, limit_price: float,
@@ -303,8 +306,8 @@ class Venue(Protocol):
         placed; the venue logs why (EXECUTION-ERROR) to log_func."""
 
     def poll_limit_orders(self, orders: Sequence[LimitOrder]) -> Dict[Any, float]:
-        """Advance pending limit orders against the book; return shares held
-        per order id for the token each order buys. An order whose status
+        """Advance pending limit orders against the book; return shares matched
+        per order id (bought, or sold for a sell order). An order whose status
         can't be read is left out (unknown is not zero)."""
 
     def cancel_limit_order(self, order: LimitOrder, log_func: Optional[Callable] = None) -> bool:
