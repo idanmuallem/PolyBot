@@ -12,7 +12,6 @@ for _s in (sys.stdout, sys.stderr):
 
 import threading  # noqa: E402
 import time  # noqa: E402
-from datetime import datetime, timedelta  # noqa: E402
 
 import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
@@ -117,12 +116,9 @@ _bootstrap()
 # Streamlit process keeps serving, and only trades.db stops changing. This
 # is what would have caught the Aug 29 2026 OOM (engine killed ~29h in,
 # dashboard-only for the 5 days after) as it happened instead of days later.
-ENGINE_STALE_AFTER = timedelta(minutes=5)
-
-
 def _render_engine_health_banner() -> None:
     """Warn loudly, right on the dashboard, when the engine hasn't written
-    engine_status in over ENGINE_STALE_AFTER. The engine updates this row on
+    engine_status in over data_manager.ENGINE_STALE_AFTER. The engine updates this row on
     every loop tick (~2s — see run_forever() in trading/decision_pipeline.py),
     so a multi-minute gap means the process is gone, not just busy."""
     status = data_manager.read_engine_status(wallet_ctx.db_path)
@@ -132,14 +128,12 @@ def _render_engine_health_banner() -> None:
         st.error("⚠️ ENGINE DOWN — no engine activity has ever been recorded for this wallet.")
         return
 
-    try:
-        updated_at = datetime.strptime(str(updated_at_raw), "%Y-%m-%d %H:%M:%S")
-    except ValueError:
+    age = data_manager.engine_status_age(updated_at_raw)
+    if age is None:
         st.error(f"⚠️ ENGINE STATUS UNREADABLE — updated_at={updated_at_raw!r}")
         return
 
-    age = datetime.now() - updated_at
-    if age > ENGINE_STALE_AFTER:
+    if age > data_manager.ENGINE_STALE_AFTER:
         st.error(
             f"⚠️ ENGINE DOWN — last activity {updated_at_raw} "
             f"({int(age.total_seconds() // 60)} min ago). The dashboard is still "
@@ -326,15 +320,12 @@ def _render_balance_stats_row() -> None:
     # just duplicate that number under a second label.
     cash, holdings, _, total_deposits = _compute_balance_snapshot()
 
-    # Trade history of the engine's current trading mode only: Dry run and
-    # Live run results never mix.
+    # Trade history of the current trading mode only: Dry run and Live run
+    # results never mix.
     venue = data_manager.trading_venue(wallet_ctx.db_path)
     stats = data_manager.get_trade_stats(wallet_ctx.db_path, venue=venue)
     closed_deltas = data_manager.get_closed_trade_deltas(wallet_ctx.db_path, venue=venue)
-    open_deltas = [
-        float(p.get("current_price", 0.0) or 0.0) - float(p.get("initial_price", 0.0) or 0.0)
-        for p in data_manager.read_open_positions(wallet_ctx.db_path)
-    ]
+    open_deltas = data_manager.open_position_deltas(wallet_ctx.db_path, venue=venue)
 
     c1, c2, c3 = st.columns(3)
     c1.metric("Cash",           fmt_dollars(cash))

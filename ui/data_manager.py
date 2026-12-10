@@ -1,7 +1,7 @@
 import json
 import os
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 
@@ -181,19 +181,55 @@ def read_engine_status(db_path: str) -> dict | None:
     return d
 
 
-def trading_venue(db_path: str) -> str:
-    """The venue of the engine's current trading mode ("paper" for Dry run,
-    "live" for Live run): the one the engine last published, or the
-    requested mode before the engine has published one. The dashboard's
-    trade history is filtered to it, so Dry run and Live run never mix."""
+# The engine writes engine_status on every loop tick, so a gap this long
+# means the process is gone, not just busy.
+ENGINE_STALE_AFTER = timedelta(minutes=5)
+
+
+def engine_status_age(updated_at) -> timedelta | None:
+    """How long ago the engine wrote *updated_at* (local time, as
+    write_engine_status stamps it); None if it can't be read."""
+    try:
+        return datetime.now() - datetime.strptime(str(updated_at), "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+
+
+def _published_venue(db_path: str) -> tuple[str | None, str | None]:
+    """(venue, updated_at) the engine last published."""
     try:
         with _open_db(db_path) as conn:
-            row = conn.execute("SELECT venue FROM engine_status WHERE id = 1").fetchone()
-        if row is not None and row[0]:
-            return str(row[0])
+            row = conn.execute("SELECT venue, updated_at FROM engine_status WHERE id = 1").fetchone()
     except Exception:
-        pass
+        return None, None
+    return (row[0], row[1]) if row is not None else (None, None)
+
+
+def trading_venue(db_path: str) -> str:
+    """The venue of the current trading mode ("paper" for Dry run, "live"
+    for Live run). A running engine's published venue wins, since it may
+    refuse a requested switch; while it is stopped, or before it has
+    published one, the selected mode does. The dashboard's trade history is
+    filtered to it, so Dry run and Live run never mix."""
+    venue, updated_at = _published_venue(db_path)
+    if venue:
+        age = engine_status_age(updated_at)
+        if age is not None and age <= ENGINE_STALE_AFTER:
+            return str(venue)
     return "live" if read_live_trading_requested(db_path) else "paper"
+
+
+def open_position_deltas(db_path: str, venue: str) -> list[float]:
+    """Per-share $ P&L (current - entry price) of the open positions on
+    *venue*. The open_positions snapshot belongs to the venue the engine
+    last published; for any other venue there is nothing to show."""
+    published, _updated_at = _published_venue(db_path)
+    if published and published != venue:
+        return []
+    return [
+        float(p.get("current_price", 0.0) or 0.0) - float(p.get("initial_price", 0.0) or 0.0)
+        for p in read_open_positions(db_path)
+    ]
 
 
 def write_live_trading_requested(db_path: str, value: bool) -> None:

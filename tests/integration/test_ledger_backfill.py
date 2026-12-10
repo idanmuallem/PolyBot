@@ -7,11 +7,14 @@ and JSON), runs database init, and asserts on what the Ledger reports
 through its public reads."""
 import json
 import sqlite3
+from datetime import timedelta, timezone
+from functools import partial
 
 import pytest
 
 import ui.data_manager as dm
 from trading.ledger import Ledger
+from trading.ledger_backfill import backfill_hunt_history
 
 
 def _seed(db_path, rows):
@@ -28,6 +31,13 @@ def _seed(db_path, rows):
             "VALUES (?, ?, ?, ?, ?)",
             [(ts, lvl, at, tok, p if isinstance(p, str) else str(p)) for ts, lvl, at, tok, p in rows],
         )
+
+
+@pytest.fixture(autouse=True)
+def init_db_reads_log_times_as_utc(monkeypatch):
+    """init_db reads log times in the host's zone; pin it to UTC so the times
+    asserted below don't depend on the machine running the tests."""
+    monkeypatch.setattr(dm, "backfill_hunt_history", partial(backfill_hunt_history, log_tz=timezone.utc))
 
 
 def _model_entry_rows(ts, yes_token, exec_token, side, price, shares, bet, level="DRY-RUN",
@@ -349,3 +359,28 @@ def test_fresh_database_backfills_nothing(db):
     dm.init_db(db)
 
     assert Ledger(db).transactions() == []
+
+
+def test_log_times_are_backfilled_as_utc(db):
+    """hunt_history is stamped in local time, the Ledger in UTC: an entry
+    logged just after local midnight belongs to the previous UTC day."""
+    _seed(db, _model_entry_rows("2026-09-02 01:30:00", "yes1", "yes1", "YES", 0.40, 25.0, 10.0))
+
+    backfill_hunt_history(db, log_tz=timezone(timedelta(hours=3)))
+
+    ledger = Ledger(db)
+    assert ledger.holding("yes1").opened_at == "2026-09-01 22:30:00"
+    assert ledger.spent_on("2026-09-01") == pytest.approx(10.0)
+    assert ledger.spent_on("2026-09-02") == 0.0
+
+
+def test_the_ledger_cutoff_compares_utc_with_utc(db):
+    """A log row from before the Ledger's first trade is replayed even when
+    its local time reads later than that trade's UTC time."""
+    _seed(db, _model_entry_rows("2026-09-02 12:00:00", "old", "old", "YES", 0.40, 25.0, 10.0))
+    Ledger(db).record_entry(token_id="new", condition_id="c", side="YES", shares=1.0, price=0.5,
+                            venue="paper", strategy="crypto", at="2026-09-02 10:00:00")
+
+    backfill_hunt_history(db, log_tz=timezone(timedelta(hours=3)))
+
+    assert Ledger(db).holding("old").opened_at == "2026-09-02 09:00:00"

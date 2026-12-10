@@ -6,6 +6,10 @@ every trade it can reconstruct as Ledger rows stamped with the original
 event times. It runs from ui.data_manager.init_db, in both the engine and
 the dashboard process.
 
+hunt_history is stamped in the host's local time and the Ledger in UTC, so
+every log time is converted to UTC as it is read. Rows an earlier run
+already copied are left as they are.
+
 Idempotent and crash-safe: the whole replay and its completion marker (a
 row in ledger_migrations) are written in one IMMEDIATE transaction. A run
 that is interrupted (crash, redeploy, the container stopped after its WAL
@@ -43,6 +47,7 @@ import ast
 import json
 import math
 import sqlite3
+from datetime import datetime, timezone, tzinfo
 from typing import Optional
 
 from trading.ledger import Ledger
@@ -56,14 +61,15 @@ _EXIT_REASONS = {"TAKE-PROFIT", "STOP-LOSS", "WANG-EDGE-DECAY", "EV-CONVERGENCE"
 _LIVE_ARBITRAGE_FILLS = {"all_legs_filled"}
 
 
-def backfill_hunt_history(db_path: str) -> int:
+def backfill_hunt_history(db_path: str, log_tz: Optional[tzinfo] = None) -> int:
     """Run the backfill unless it already ran. Returns the number of Ledger
-    trade rows recorded (0 when it already ran)."""
+    trade rows recorded (0 when it already ran). log_tz is the zone the log
+    was stamped in; None means this host's."""
     conn = sqlite3.connect(str(db_path), timeout=30, isolation_level=None)
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
-            recorded = _backfill(conn)
+            recorded = _backfill(conn, log_tz)
         except BaseException:
             conn.execute("ROLLBACK")
             raise
@@ -73,7 +79,7 @@ def backfill_hunt_history(db_path: str) -> int:
         conn.close()
 
 
-def _backfill(conn) -> int:
+def _backfill(conn, log_tz: Optional[tzinfo]) -> int:
     conn.execute(
         "CREATE TABLE IF NOT EXISTS ledger_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
     )
@@ -87,22 +93,31 @@ def _backfill(conn) -> int:
     ).fetchone()
     if has_log:
         cutoff = conn.execute("SELECT MIN(timestamp) FROM trades").fetchone()[0]
-        sql = "SELECT id, timestamp, level, asset_type, token_id, payload FROM hunt_history"
-        params: tuple = ()
-        if cutoff is not None:
-            sql += " WHERE timestamp < ?"
-            params = (cutoff,)
         rows = [
-            _Row(r["timestamp"], str(r["level"] or ""), r["asset_type"], str(r["token_id"] or ""),
-                 parse_payload(r["payload"]))
-            for r in conn.execute(sql + " ORDER BY id", params).fetchall()
+            _Row(_to_utc(r["timestamp"], log_tz), str(r["level"] or ""), r["asset_type"],
+                 str(r["token_id"] or ""), parse_payload(r["payload"]))
+            for r in conn.execute(
+                "SELECT timestamp, level, asset_type, token_id, payload FROM hunt_history ORDER BY id"
+            ).fetchall()
         ]
+        if cutoff is not None:  # both sides UTC
+            rows = [row for row in rows if isinstance(row.ts, str) and row.ts < cutoff]
         recorded = _Replay(ledger, rows).run()
 
     conn.execute(
         "INSERT INTO ledger_migrations (name, applied_at) VALUES (?, datetime('now'))", (MIGRATION,)
     )
     return recorded
+
+
+def _to_utc(stamp, log_tz: Optional[tzinfo]):
+    """A log time as UTC, in the same format; anything unreadable is kept."""
+    try:
+        local = datetime.strptime(str(stamp), "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return stamp
+    # astimezone() reads a naive time as the host's local time.
+    return local.replace(tzinfo=log_tz).astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
 class _Row:

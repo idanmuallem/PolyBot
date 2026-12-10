@@ -49,7 +49,7 @@ def test_first_start_after_upgrade_restores_backfilled_history(tmp_path):
     """The first start on a pre-Ledger database backfills hunt_history, so
     restore already sees today's historical entries and open holdings."""
     db = str(tmp_path / "trades.db")
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")  # local, as log_event stamps
     with sqlite3.connect(db) as conn:
         conn.execute(
             "CREATE TABLE hunt_history (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT, "

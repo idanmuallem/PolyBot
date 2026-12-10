@@ -437,13 +437,14 @@ class SequentialTradingPipeline:
         # Every share that filled is a real entry, whatever happens to the
         # basket below (kept, trimmed or unwound): record each leg's fill
         # in the Ledger now, and each sale back as it happens.
-        # Each filled leg is also one trade and its leg's dollars of spend
-        # in the Account, and cash is re-read from the Venue.
+        # Each filled leg is also one trade in the Account, spending what the
+        # Ledger records for it (filled shares x price, so a restart restores
+        # the same figure), and cash is re-read from the Venue.
         for signal in missing_signals:
             filled = float(fills.get(self._leg_token_id(signal), 0.0))
             self._record_arbitrage_entry(signal, group_id, filled)
             if filled > 0:
-                self.account.record_fill("arbitrage", float(signal.bet_amount_usd))
+                self.account.record_fill("arbitrage", filled * float(signal.price))
         self.account.refresh()
 
         def _sell_back(signal, tid, shares, reason):
