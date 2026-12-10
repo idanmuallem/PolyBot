@@ -61,6 +61,7 @@ class PaperVenue:
     fill_reasons = FillReasons()
     settles_resolutions = True
     snapshots_equity = True
+    fills_and_kills = True
 
     def __init__(self, data_dir: Path, starting_balance: float, market_api: Any = None):
         """Open (or create) the paper account in *data_dir*.
@@ -275,7 +276,9 @@ class PaperVenue:
         """One check_orders() pass (pm_trader fills with fill-and-kill
         semantics: the first check that finds liquidity within the limit
         fills and closes the order), then the shares held per order's
-        token, read fresh from the engine's ledger rather than the cache."""
+        token, read fresh from the engine's ledger rather than the cache. An
+        order known only by its id is looked up in the engine's order table;
+        one that can't be read is left out."""
         try:
             checked = self.engine.check_orders()
             if checked:
@@ -286,19 +289,22 @@ class PaperVenue:
 
         filled: Dict[Any, float] = {}
         for order in orders:
-            condition_id = order.details.get("market_condition_id")
-            outcome = order.details.get("outcome")
             try:
+                details = order.details or self._order_row(order.id)
+                condition_id, outcome = details["market_condition_id"], details["outcome"]
                 position = self.engine.db.get_position(condition_id, outcome)
                 filled[order.id] = float(position.shares) if position and not position.is_resolved else 0.0
             except Exception as exc:
-                logger.warning(f"[PAPER] get_position failed for {condition_id}/{outcome}: {exc}")
-                filled[order.id] = 0.0
+                logger.warning(f"[PAPER] Could not read limit order {order.id}: {exc}")
         return filled
 
     def cancel_limit_order(self, order: LimitOrder, log_func: Optional[Callable] = None) -> bool:
+        """An order the engine rejected or expired closed without filling:
+        nothing is left to cancel, so that counts as done."""
         try:
-            return self.engine.cancel_limit_order(order.id) is not None
+            if self.engine.cancel_limit_order(order.id) is not None:
+                return True
+            return self._order_row(order.id)["status"] in ("rejected", "expired")
         except Exception as exc:
             logger.warning(f"[PAPER] Cancel failed for limit order {order.id}: {exc}")
             return False
@@ -349,6 +355,13 @@ class PaperVenue:
     # ------------------------------------------------------------------
     # Internals
     # ------------------------------------------------------------------
+
+    def _order_row(self, order_id: Any):
+        """The engine's record of a limit order (pm_trader has no public read)."""
+        row = self.engine.db.conn.execute("SELECT * FROM limit_orders WHERE id = ?", (order_id,)).fetchone()
+        if row is None:
+            raise LookupError(f"no limit order {order_id}")
+        return dict(row)
 
     def _slug_or_id(self, market: MarketRef, what: str) -> Optional[str]:
         slug_or_id = market.slug or market.condition_id

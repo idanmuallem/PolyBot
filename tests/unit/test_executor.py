@@ -527,6 +527,19 @@ def test_paper_limit_arbitrage_group_uneven_fills_computes_surplus():
     assert result["surplus"] == {"B": pytest.approx(5.0), "C": pytest.approx(2.0)}
 
 
+def test_a_part_filled_paper_leg_is_not_left_unsettled():
+    """Paper closes an order on its first fill, so the cancel that finds
+    nothing to cancel doesn't mean anything is still resting."""
+    from trading.venue import MarketRef
+    venue = _arb_venue({"A": 0.30, "B": 0.40})
+    venue.limit_depth(MarketRef(yes_token_id="A"), "YES", 1.0)
+
+    result = _run_arb(_make_executor(venue=venue), [_leg("A", 0.30, 3.0), _leg("B", 0.40, 2.0)])
+
+    assert result["fills"]["A"] == pytest.approx(1.0)
+    assert result["unsettled"] == {}
+
+
 # ── Live arbitrage rows match main's live path ───────────────────────────────
 
 def _run_arb_logged(executor, legs, timeout=0.05):

@@ -14,7 +14,9 @@ from typing import Optional, Dict, Any, Callable, List
 
 from core.models import MarketData, Position, PRICE_FLOOR, PRICE_CEILING
 from core.trading_config import TradingConfig
-from trading.venue import LimitOrder, MarketRef, Venue, normalize_side, side_price, whole_cent_shares
+from trading.venue import (
+    LimitOrder, MarketRef, Venue, normalize_side, order_is_done, side_price, whole_cent_shares,
+)
 
 
 @dataclass(frozen=True)
@@ -123,8 +125,14 @@ class TradeExecutor:
         asset_type: str, group_id: Optional[str],
     ) -> Dict[str, Any]:
         """Arbitrage execution via limit orders on self.venue: submit every
-        leg, poll with a bounded async loop, collect fills as they land,
-        cancel/void whatever's left unfilled at the timeout.
+        leg, poll with a bounded async loop, then cancel every order and
+        poll once more. That last figure is the leg's fill: shares can match
+        between a poll and the cancel taking effect.
+
+        A leg whose order may still be resting (see order_is_done(), or its
+        status can't be read) is named in the result's "unsettled"
+        {token_id: {"order_id", "cancelled"}}; its fill is the most seen so
+        far. "cancelled" is what the venue answered to the cancel.
 
         The limit price is the raw scan-time leg["price"], no premium above
         it, on both venues, so paper's fill rate isn't systematically more
@@ -162,26 +170,52 @@ class TradeExecutor:
         deadline = time.monotonic() + timeout_seconds
 
         placed = [order for order in orders.values() if order is not None]
-        while True:
+        def _poll() -> Dict[Any, float]:
+            """Raise each leg's fill to what its order reads now (matched
+            shares never shrink, and an unreadable order says nothing)."""
             filled_by_order = self.venue.poll_limit_orders(placed)
             for token_id, order in orders.items():
-                if order is not None:
-                    fills[token_id] = float(filled_by_order.get(order.id, 0.0))
+                if order is not None and order.id in filled_by_order:
+                    fills[token_id] = max(fills[token_id], float(filled_by_order[order.id]))
+            return filled_by_order
+
+        while True:
+            _poll()
             if fills and all(filled > 0 for filled in fills.values()):
                 break
             if time.monotonic() >= deadline:
                 break
             await asyncio.sleep(poll_interval)
 
+        # Cancel every order, filled or not: whatever is left of a part
+        # filled one would otherwise keep resting. Cancelling one that
+        # already filled doesn't retract the fill.
+        cancel_reason = "basket_judged" if all(f > 0 for f in fills.values()) else "partial_fill_no_arb"
+        cancel_rows = _order_rows(log_func, asset_type, reason=cancel_reason, group_id=group_id)
+        cancelled = {order.id: self.venue.cancel_limit_order(order, log_func=cancel_rows) for order in placed}
+
+        final = _poll()
+        shares_by_token = {str(leg["token_id"]): float(leg["shares"]) for leg in legs}
+        unsettled = {
+            token_id: {"order_id": str(order.id), "cancelled": bool(cancelled[order.id])}
+            for token_id, order in orders.items()
+            if order is not None and not (
+                order.id in final and order_is_done(
+                    self.venue, cancelled[order.id], fills[token_id], shares_by_token[token_id],
+                )
+            )
+        }
+        for token_id, resting in unsettled.items():
+            log_func("ORDER-UNSETTLED", asset_type, token_id, {
+                "reason": "leg_order_may_still_be_resting",
+                "group_id": group_id,
+                **resting,
+                "filled_so_far": fills[token_id],
+            })
+
         unfilled = [tid for tid, filled in fills.items() if filled <= 0]
 
         if unfilled:
-            # Cancel every order -- cancelling one that already filled is a
-            # harmless no-op (it doesn't retract the fill).
-            cancel_rows = _order_rows(log_func, asset_type, reason="partial_fill_no_arb", group_id=group_id)
-            for order in placed:
-                self.venue.cancel_limit_order(order, log_func=cancel_rows)
-
             for token_id in unfilled:
                 log_func("REJECTED", asset_type, token_id, {
                     "reason": reasons.not_filled,
@@ -196,7 +230,10 @@ class TradeExecutor:
                 "fills": fills,
             })
 
-            return {"success": False, "arb_sets": 0, "fills": fills, "unfilled": unfilled, "surplus": {}}
+            return {
+                "success": False, "arb_sets": 0, "fills": fills,
+                "unfilled": unfilled, "surplus": {}, "unsettled": unsettled,
+            }
 
         arb_sets = min(fills.values())
         surplus = {tid: round(filled - arb_sets, 4) for tid, filled in fills.items() if filled > arb_sets}
@@ -212,7 +249,7 @@ class TradeExecutor:
         fees = {token_id: self.venue.fill_fee(order, fills[token_id]) for token_id, order in orders.items()}
         return {
             "success": True, "arb_sets": arb_sets, "fills": fills,
-            "unfilled": [], "surplus": surplus, "fees": fees,
+            "unfilled": [], "surplus": surplus, "fees": fees, "unsettled": unsettled,
         }
 
     async def execute_arbitrage_group(
@@ -222,14 +259,15 @@ class TradeExecutor:
         log_func: Callable,
     ) -> Dict[str, Any]:
         """Place limit orders for every leg of an arbitrage group, wait up
-        to timeout_seconds for fills, then settle the group:
+        to timeout_seconds for fills, cancel every order, then settle the
+        group:
 
         - Every leg got >=1 fill: keep everything. The guaranteed
           arbitrage position size ("arb_sets") is the minimum fill count
           across all legs; surplus shares on the other legs are bonus
           directional exposure, not part of the guaranteed structure.
-        - Any leg got 0 fills: no arbitrage exists. Every leg's resting
-          order is cancelled and the zero-fill leg(s) are reported.
+        - Any leg got 0 fills: no arbitrage exists, and the zero-fill
+          leg(s) are reported.
 
         *legs* is `[{token_id, price, shares, side, ...}, ...]` — optional
         per-leg keys `bet_amount_usd`, `asset_type`, `no_token_id`, and

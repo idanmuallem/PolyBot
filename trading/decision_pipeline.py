@@ -24,7 +24,10 @@ from trading.account import Account, Refused
 from trading.gate import Skip
 from trading.kelly import kelly_bet_size
 from trading.strategies import EventSumStrategy, Strategy
-from trading.venue import LimitOrder, MarketRef, PositionsUnavailable, most_fee_on_buy, whole_cent_shares
+from trading.venue import (
+    SHARE_TOLERANCE, LimitOrder, MarketRef, PositionsUnavailable, most_fee_on_buy, order_is_done,
+    whole_cent_shares,
+)
 from ui import data_manager
 
 
@@ -369,6 +372,15 @@ class SequentialTradingPipeline:
         held_legs = list(decision.held)  # (signal, Ledger Holding)
         held_signals = [signal for signal, _holding in held_legs]
 
+        # What a leg with an unsettled order holds isn't known yet, so the
+        # basket can't be sized or judged around it (_settle_resting_entries).
+        unsettled_held = [holding.token_id for _s, holding in held_legs if holding.order_id]
+        if unsettled_held:
+            tagged_log("SCAN-SKIP", asset_type, group_id, {
+                "reason": "held_leg_order_unsettled", "token_ids": unsettled_held,
+            })
+            return
+
         if self._group_has_leg_beyond_max_tte(missing_signals, group_id, asset_type, tagged_log):
             self._exhausted_arb_groups.add(group_id)
             return
@@ -448,15 +460,24 @@ class SequentialTradingPipeline:
 
         # Every share that filled is a real entry, whatever happens to the
         # basket below (kept, trimmed or unwound): record each leg's fill
-        # in the Ledger now, and each sale back as it happens.
+        # in the Ledger now, and each sale back as it happens. A leg whose
+        # order may still be resting is recorded at its ordered size with the
+        # order id, to be settled on a later tick (_settle_resting_entries);
+        # the basket below is judged on what it has matched so far.
         # Each filled leg is also one trade in the Account, spending what the
         # Ledger records for it (filled shares x price, so a restart restores
         # the same figure), and cash is re-read from the Venue.
+        unsettled: dict = dict(result.get("unsettled") or {})
+        ordered = {leg["token_id"]: leg["shares"] for leg in legs}
         for signal in missing_signals:
-            filled = float(fills.get(self._leg_token_id(signal), 0.0))
-            self._record_arbitrage_entry(signal, group_id, filled)
-            if filled > 0:
-                self.account.record_fill("arbitrage", filled * float(signal.price))
+            tid = self._leg_token_id(signal)
+            resting = unsettled.get(tid)
+            shares = float(fills.get(tid, 0.0))
+            if resting is not None:
+                shares = max(shares, float(ordered[tid]))
+            self._record_arbitrage_entry(signal, group_id, shares, **(resting or {}))
+            if shares > 0:
+                self.account.record_fill("arbitrage", shares * float(signal.price))
         self.account.refresh()
 
         def _sell_back(signal, tid, shares, reason):
@@ -599,6 +620,7 @@ class SequentialTradingPipeline:
                 "shares": filled_shares,
                 "side": signal.side,
                 "executed": bool(executed),
+                "order_unsettled": token_id in unsettled,
             })
 
             if executed:
@@ -965,22 +987,28 @@ class SequentialTradingPipeline:
         self.venue = venue
         self.log_func("MODE-SWITCH", "Engine", wanted, {"from": current, "to": wanted})
 
-    def _record_arbitrage_entry(self, signal, group_id: str, filled_shares: float) -> None:
-        """Record one arbitrage leg fill in the Ledger, tagged with its
-        basket's group_id. Entry price is the leg's limit price."""
-        if self.ledger is None or filled_shares <= 0:
+    def _record_arbitrage_entry(
+        self, signal, group_id: str, shares: float,
+        order_id: Optional[str] = None, cancelled: bool = False,
+    ) -> None:
+        """Record one arbitrage leg entry in the Ledger, tagged with its
+        basket's group_id. Entry price is the leg's limit price. *shares* is
+        what filled, or what was ordered while *order_id* is unsettled."""
+        if self.ledger is None or shares <= 0:
             return
         self.ledger.record_entry(
             token_id=self._leg_token_id(signal),
             condition_id=getattr(signal.market, "condition_id", None),
             side=signal.side,
-            shares=filled_shares,
+            shares=shares,
             price=float(signal.price),
             venue=self.venue.name,
             strategy="arbitrage",
             asset_type=signal.market.asset_type,
             market_name=signal.market.market_name,
             group_id=group_id,
+            order_id=order_id,
+            order_cancelled=cancelled,
             at=self._stamp(),
         )
 
@@ -1022,10 +1050,6 @@ class SequentialTradingPipeline:
                 )
             except Exception as e:
                 self.log_func("RESOLVE-ERROR", "Engine", venue.name, {"venue": venue.name, "error": str(e)})
-
-    # Share counts within this of each other agree: venues floor or round
-    # fills to cents, the Ledger records the requested size.
-    _RECONCILE_SHARE_TOLERANCE = 0.02
 
     def _reconcile(self) -> None:
         """Compare the active Venue's holdings (authoritative for share
@@ -1070,7 +1094,7 @@ class SequentialTradingPipeline:
         mismatch = {
             t: {"venue": venue_shares[t], "ledger": n}
             for t, n in ledger_shares.items()
-            if t in venue_shares and abs(venue_shares[t] - n) > self._RECONCILE_SHARE_TOLERANCE
+            if t in venue_shares and abs(venue_shares[t] - n) > SHARE_TOLERANCE
         }
         drift = {"venue_only": venue_only, "ledger_only": ledger_only, "share_mismatch": mismatch}
         signature = (self.venue.name, repr(sorted((k, repr(sorted(v.items()))) for k, v in drift.items())))
@@ -1091,6 +1115,8 @@ class SequentialTradingPipeline:
         """Settle the active Venue's entries whose order rests on the book
         (Ledger holdings with an order id: a live buy is a GTC limit order,
         accepted but not known to be filled) once the grace period is over.
+        An arbitrage leg left unsettled gets no grace period: its order was
+        never meant to keep resting.
 
         The order is cancelled first, then polled for what filled:
           nothing -> closed as unfilled (RECONCILE-UNFILLED, no P&L)
@@ -1108,9 +1134,10 @@ class SequentialTradingPipeline:
         for h in self.ledger.open_positions(venue=venue.name):
             if not h.order_id:
                 continue
-            opened = _parse_utc(h.opened_at)
-            if opened is None or now - opened < self._UNFILLED_GRACE:
-                continue
+            if h.strategy != "arbitrage":
+                opened = _parse_utc(h.opened_at)
+                if opened is None or now - opened < self._UNFILLED_GRACE:
+                    continue
             try:
                 outcome = self._settle_resting_entry(venue, h)
             except Exception as exc:
@@ -1123,19 +1150,24 @@ class SequentialTradingPipeline:
 
     def _settle_resting_entry(self, venue, h) -> Optional[str]:
         order = LimitOrder(id=h.order_id, token_id=h.token_id)
+        reason = "unsettled_arbitrage_leg" if h.strategy == "arbitrage" else "resting_entry_timeout"
         cancel_rows = lambda level, asset_type, token_id, payload: self.log_func(  # noqa: E731
-            level, asset_type, token_id, {"reason": "resting_entry_timeout", **payload},
+            level, asset_type, token_id, {"reason": reason, **payload},
         )
-        cancelled = venue.cancel_limit_order(order, log_func=cancel_rows)
+        # An acknowledged cancel isn't repeated: the venue would answer that
+        # there is nothing left to cancel.
+        cancelled = h.order_cancelled or venue.cancel_limit_order(order, log_func=cancel_rows)
         filled = venue.poll_limit_orders([order]).get(order.id)
         if filled is None:
             return None  # fill unknown: keep, try again next tick
         filled = float(filled)
-        fully = filled >= h.shares - self._RECONCILE_SHARE_TOLERANCE
-        if not fully and not cancelled:
+        ordered = self.ledger.ordered_shares(h.token_id, venue.name)
+        if not order_is_done(venue, cancelled, filled, ordered):
             return None  # still resting, may fill more: keep, try again next tick
+        fully = filled >= ordered - SHARE_TOLERANCE
         outcome = self.ledger.settle_entry_order(
-            token_id=h.token_id, venue=venue.name, filled_shares=h.shares if fully else filled,
+            token_id=h.token_id, venue=venue.name, filled_shares=ordered if fully else filled,
+            at=self._stamp(),
         )
         if outcome == "unfilled":
             self.log_func("RECONCILE-UNFILLED", "Pipeline", h.token_id, {
@@ -1145,7 +1177,7 @@ class SequentialTradingPipeline:
             })
         elif outcome == "partial":
             self.log_func("RECONCILE-PARTIAL", "Pipeline", h.token_id, {
-                "venue": venue.name, "order_id": h.order_id, "ordered_shares": h.shares,
+                "venue": venue.name, "order_id": h.order_id, "ordered_shares": ordered,
                 "filled_shares": filled, "entry_price": h.entry_price,
                 "reason": "entry order cancelled part filled",
             })

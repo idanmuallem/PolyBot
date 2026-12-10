@@ -345,6 +345,10 @@ def test_live_equity_is_not_snapshotted_by_the_engine():
     assert _venue().snapshots_equity is False
 
 
+def test_a_part_filled_live_order_keeps_resting():
+    assert _venue().fills_and_kills is False
+
+
 def test_is_named_live():
     assert _venue().name == "live"
 

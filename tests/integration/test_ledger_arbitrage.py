@@ -249,3 +249,126 @@ async def test_held_leg_fees_count_toward_the_cost_of_completing_a_basket(tmp_pa
     sales = [(t["token_id"], t["reason"]) for t in ctx.ledger.transactions() if t["kind"] == "SELL"]
     assert sales == [("tokB", "ARBITRAGE-UNWIND")]
     assert [h.token_id for h in ctx.ledger.open_positions()] == ["tokA"]
+
+
+# -- Live run: leg orders rest on the book until cancelled (#47) --------------
+# $1 per leg at $0.40 orders 2.5 shares.
+
+def _live_basket(tmp_path):
+    live = live_fake(cash=1000.0)
+    pipeline, ctx = _make_pipeline(tmp_path, live=live)
+    dm.write_live_trading_requested(ctx.db_path, True)
+    return pipeline, ctx, live, [_signal("tokA", 0.40), _signal("tokB", 0.40)]
+
+
+def _rest(live, signal, matched, at_cancel=0.0):
+    live.rest_limit_buys(MarketRef.from_market(signal.market), "YES", matched, at_cancel=at_cancel)
+
+
+def _held(ledger):
+    return {h.token_id: (h.shares, h.order_id) for h in ledger.open_positions()}
+
+
+@pytest.mark.asyncio
+async def test_a_basket_with_every_leg_filled_leaves_no_resting_order(tmp_path):
+    pipeline, ctx, live, signals = _live_basket(tmp_path)
+    _rest(live, signals[0], matched=1.0)
+
+    await _run(pipeline, signals, {"tokA": 0.40, "tokB": 0.40})
+
+    assert live.resting_order_ids() == []
+    assert _held(ctx.ledger) == {"tokA": (pytest.approx(1.0), None), "tokB": (pytest.approx(1.0), None)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("matched", [1.0, 0.0], ids=["basket-complete", "basket-incomplete"])
+async def test_shares_matched_before_the_cancel_took_effect_are_recorded(tmp_path, matched):
+    pipeline, ctx, live, signals = _live_basket(tmp_path)
+    _rest(live, signals[0], matched=matched, at_cancel=2.0 - matched)
+    _rest(live, signals[1], matched=2.0)
+
+    await _run(pipeline, signals, {"tokA": 0.40, "tokB": 0.40})
+
+    assert _held(ctx.ledger) == {"tokA": (pytest.approx(2.0), None), "tokB": (pytest.approx(2.0), None)}
+    assert pipeline.account.snapshot().spent_today == pytest.approx(1.6)
+    assert [p.shares for p in live.open_positions()] == [pytest.approx(2.0), pytest.approx(2.0)]
+
+
+@pytest.mark.asyncio
+async def test_a_leg_whose_cancel_fails_stays_followed_until_it_succeeds(tmp_path):
+    pipeline, ctx, live, signals = _live_basket(tmp_path)
+    _rest(live, signals[0], matched=1.0)
+    live.fail_cancels()
+
+    await _run(pipeline, signals, {"tokA": 0.40, "tokB": 0.40})
+
+    [order_id] = live.resting_order_ids()
+    # Recorded at its ordered size while the order may still fill; the other
+    # leg is trimmed to what tokA has matched so far.
+    assert _held(ctx.ledger) == {"tokA": (pytest.approx(2.5), order_id), "tokB": (pytest.approx(1.0), None)}
+
+    pipeline.strategies = []
+    live.restore_cancels()
+    await pipeline.tick()
+
+    assert live.resting_order_ids() == []
+    assert _held(ctx.ledger) == {"tokA": (pytest.approx(1.0), None), "tokB": (pytest.approx(1.0), None)}
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_leg_is_settled_after_a_restart(tmp_path):
+    pipeline, ctx, live, signals = _live_basket(tmp_path)
+    _rest(live, signals[0], matched=1.0)
+    live.fail_order_reads()
+
+    await _run(pipeline, signals, {"tokA": 0.40, "tokB": 0.40})
+
+    assert {token: shares for token, (shares, order) in _held(ctx.ledger).items() if order} == {
+        "tokA": pytest.approx(2.5), "tokB": pytest.approx(2.5),
+    }
+
+    live.restore_order_reads()
+    restarted, ctx = _make_pipeline(tmp_path, live=live)
+    await restarted.tick()
+
+    assert _held(ctx.ledger) == {"tokA": (pytest.approx(1.0), None), "tokB": (pytest.approx(2.5), None)}
+
+
+@pytest.mark.asyncio
+async def test_an_unwound_leg_that_may_still_rest_keeps_only_what_matches_later(tmp_path):
+    pipeline, ctx, live, signals = _live_basket(tmp_path)
+    _rest(live, signals[0], matched=1.0)
+    _rest(live, signals[1], matched=0.0)
+    live.fail_cancels()
+
+    await _run(pipeline, signals, {"tokA": 0.40, "tokB": 0.40})
+
+    # tokA's 1 matched share is sold back; both orders are still out there.
+    assert [(t["token_id"], t["shares"]) for t in ctx.ledger.transactions() if t["kind"] == "SELL"] == [("tokA", 1.0)]
+    assert {token: shares for token, (shares, _) in _held(ctx.ledger).items()} == {
+        "tokA": pytest.approx(1.5), "tokB": pytest.approx(2.5),
+    }
+
+    pipeline.strategies = []
+    live.restore_cancels()
+    await pipeline.tick()
+
+    assert ctx.ledger.open_positions() == []
+    assert sorted((t["kind"], t["token_id"], t["shares"]) for t in ctx.ledger.transactions()) == [
+        ("BUY", "tokA", 1.0), ("BUY", "tokB", 2.5), ("SELL", "tokA", 1.0), ("UNFILLED", "tokB", 2.5),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_basket_is_not_completed_around_a_leg_whose_order_is_unsettled(tmp_path):
+    pipeline, ctx, live, signals = _live_basket(tmp_path)
+    ctx.ledger.record_entry(
+        token_id="tokA", condition_id="cond_tokA", side="YES", shares=2.5, price=0.40,
+        venue="live", strategy="arbitrage", group_id=GROUP, order_id="gone",
+    )
+    live.fail_order_reads()
+
+    await _run(pipeline, signals, {"tokA": 0.40, "tokB": 0.40})
+
+    assert [h.token_id for h in ctx.ledger.open_positions()] == ["tokA"]
+    assert live.fills == []

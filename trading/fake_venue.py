@@ -14,6 +14,11 @@ it): after rest_buys(), buy() places a resting order and returns it
 instead of filling. fill_resting() fills part or all of one;
 fail_cancels() / restore_cancels() make cancels fail. `cancelled` lists
 the order ids cancelled.
+
+Resting limit buys: after rest_limit_buys(), a limit order on that token
+stays on the book part filled (the live CLOB) instead of filling and
+closing (paper); fail_order_reads() / restore_order_reads() make order
+statuses unreadable.
 """
 
 from __future__ import annotations
@@ -41,6 +46,9 @@ class _Resting:
     price: float
     filled: float = 0.0
     open: bool = True
+    arbitrage: bool = False      # placed with place_limit_buy()
+    at_poll: float = 0.0         # shares that match at the next poll
+    at_cancel: float = 0.0       # shares that match as the cancel arrives
 
 
 @dataclass
@@ -57,6 +65,7 @@ class FakeVenue:
     fill_reasons = FillReasons()
     settles_resolutions = True
     snapshots_equity = True
+    fills_and_kills = True
 
     def __init__(self, cash: float = 1000.0) -> None:
         self._cash = float(cash)
@@ -70,6 +79,8 @@ class FakeVenue:
         self._rest_buys = False
         self._resting: Dict[str, _Resting] = {}       # order id -> resting buy
         self._cancels_fail = False
+        self._order_reads_fail = False
+        self._resting_limits: Dict[str, tuple] = {}   # token -> (at_poll, at_cancel)
         self._depth: Dict[str, float] = {}            # token -> shares a limit order can get
         self.cancelled: List[Any] = []                # order ids cancelled
 
@@ -95,6 +106,19 @@ class FakeVenue:
         at most and is then closed (fill-and-kill, as paper)."""
         self._depth[market.token_for(side)] = float(shares)
 
+    def rest_limit_buys(self, market: MarketRef, side: str, matched: float, at_cancel: float = 0.0) -> None:
+        """A limit buy of this token rests on the book: *matched* shares
+        match at the first poll, and *at_cancel* more as the cancel arrives,
+        before it takes effect."""
+        self._resting_limits[market.token_for(side)] = (float(matched), float(at_cancel))
+
+    def fail_order_reads(self) -> None:
+        """Order statuses can't be read until restore_order_reads()."""
+        self._order_reads_fail = True
+
+    def restore_order_reads(self) -> None:
+        self._order_reads_fail = False
+
     def fail_position_reads(self) -> None:
         """Positions can't be read until restore_position_reads() (an outage)."""
         self._positions_readable = False
@@ -112,7 +136,7 @@ class FakeVenue:
         if not resting.open:
             return
         shares = min(float(shares), resting.shares - resting.filled)
-        self._add_holding(resting.market, resting.side, shares, shares * resting.price, arbitrage=False)
+        self._add_holding(resting.market, resting.side, shares, shares * resting.price, resting.arbitrage)
         self._cash -= shares * resting.price
         resting.filled += shares
         if resting.filled >= resting.shares - 1e-9:
@@ -187,20 +211,27 @@ class FakeVenue:
         if float(usd) < MIN_ORDER_USD or not (0 < float(limit_price) < 1):
             log_placement_failed(log_func, market.token_for(side), "limit_order_placement_failed")
             return None
-        order_id = next(self._order_ids)
         token = market.token_for(side)
-        self._pending[order_id] = {
-            "market": market, "side": normalize_side(side),
-            "usd": float(usd), "limit_price": float(limit_price),
-        }
+        if token in self._resting_limits:
+            at_poll, at_cancel = self._resting_limits[token]
+            order_id = f"rest-{next(self._order_ids)}"
+            self._resting[order_id] = _Resting(
+                market=market, side=normalize_side(side),
+                shares=float(shares) if shares else float(usd) / float(limit_price),
+                price=float(limit_price), arbitrage=True, at_poll=at_poll, at_cancel=at_cancel,
+            )
+        else:
+            order_id = next(self._order_ids)
+            self._pending[order_id] = {
+                "market": market, "side": normalize_side(side),
+                "usd": float(usd), "limit_price": float(limit_price),
+            }
         return LimitOrder(id=order_id, token_id=token, details={
             "limit_price": float(limit_price),
             "fee_schedule": fee_schedule_or_assumed(market.fee_schedule, token),
         })
 
     def poll_limit_orders(self, orders: Sequence[LimitOrder]) -> Dict[Any, float]:
-        if any(order.id in self._resting for order in orders):
-            return {order.id: self._resting[order.id].filled for order in orders if order.id in self._resting}
         for order_id, pending in list(self._pending.items()):
             filled = self._fill_buy(
                 pending["market"], pending["side"], pending["usd"],
@@ -208,16 +239,25 @@ class FakeVenue:
             )
             if filled > 0:
                 del self._pending[order_id]
-        return {
-            order.id: (self._holdings[order.token_id].shares if order.token_id in self._holdings else 0.0)
-            for order in orders
-        }
+        shares_by_order: Dict[Any, float] = {}
+        for order in orders:
+            resting = self._resting.get(order.id)
+            if resting is not None:
+                self.fill_resting(order, resting.at_poll)
+                resting.at_poll = 0.0
+                shares_by_order[order.id] = resting.filled
+            else:
+                holding = self._holdings.get(order.token_id)
+                shares_by_order[order.id] = holding.shares if holding else 0.0
+        return {} if self._order_reads_fail else shares_by_order
 
     def cancel_limit_order(self, order: LimitOrder, log_func: Optional[Callable] = None) -> bool:
         if self._cancels_fail:
             return False
         resting = self._resting.get(order.id)
         if resting is not None:
+            self.fill_resting(order, resting.at_cancel)
+            resting.at_cancel = 0.0
             if not resting.open:
                 return False
             resting.open = False
