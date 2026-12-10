@@ -417,6 +417,14 @@ def _render_dashboard_snapshot(view_name: str):
 # Page layout
 # ---------------------------------------------------------------------------
 
+def _record_trading_mode() -> None:
+    """The operator toggled: record the selection. The engine runs as a
+    separate process (see run_engine.py) and polls it once per loop tick."""
+    selected = bool(st.session_state["live_trading"])
+    data_manager.write_live_trading_requested(wallet_ctx.db_path, selected)
+    bridge.live_trading = selected
+
+
 st.title("🛰️ PolyBot: Quantitative Arbitrage Terminal")
 st.caption("Minimal live terminal for scan, exposure, and balance decisions")
 
@@ -429,16 +437,10 @@ with st.sidebar:
 
     st.divider()
     st.header("Trading Mode")
-    mode = st.toggle("Live Trading", value=bridge.live_trading)
-    bridge.live_trading = bool(mode)
-    # Also write to engine_control (DB): the engine that reads this now runs
-    # as a separate process (see run_engine.py) and polls it once per loop
-    # tick instead of reading bridge.live_trading directly (see
-    # run_forever() in trading/decision_pipeline.py). The in-memory write
-    # above is kept too — other renders on this process (the trading-mode
-    # indicator dot right below, _compute_balance_snapshot's paper-mode
-    # branch) still read it directly.
-    data_manager.write_live_trading_requested(wallet_ctx.db_path, bool(mode))
+    # The toggle shows the recorded selection (restore_wallet_state()) and
+    # only an actual toggle writes it: merely rendering the page must not.
+    st.session_state["live_trading"] = bridge.live_trading
+    st.toggle("Live Trading", key="live_trading", on_change=_record_trading_mode)
     st.caption("Live Trading" if bridge.live_trading else "Dry Run")
 
     dot_color = "#16a34a" if not bridge.live_trading else "#dc2626"
