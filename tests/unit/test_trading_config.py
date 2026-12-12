@@ -34,8 +34,8 @@ def test_entry_k_above_one_is_clamped(caplog):
 
 def test_entry_k_below_zero_is_clamped(caplog):
     # The dangerous case: a leftover WANG_LAMBDA=-0.75 mis-mapped onto
-    # entry_k. logit_shrink would treat k<=0 as total distrust (everything
-    # -> 0.5); clamping to 0.0 makes that explicit and logged rather than
+    # entry_k. The blend would treat k<=0 as total deference to the market
+    # (brain ignored); clamping to 0.0 makes that explicit and logged rather than
     # silent.
     with caplog.at_level(logging.WARNING):
         cfg = TradingConfig(trading_mode="dry_run", entry_k=-0.75)

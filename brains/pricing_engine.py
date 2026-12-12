@@ -28,22 +28,21 @@ N=13,274 Polymarket contracts) when volume and time-to-expiry are known:
 Falls back to oracle3's pooled prior (291K contracts, lambda = 0.183) when
 that metadata isn't available.
 
-NOTE: `PricingEngine` is the EXIT-side mechanism (trading/risk_manager.py);
-it inlines its own probit shift in `wang_fair_value()` and does not call the
-standalone `wang_transform()` below.
+Entry vs exit design:
+  - Exit side: `PricingEngine` (this module, used by trading/risk_manager.py)
+    applies the Wang edge-decay check to open positions. It inlines its own
+    probit shift in `wang_fair_value()`.
+  - Entry side: `market_anchored_shrink()` below, driven by config.entry_k
+    (BaseBrain.evaluate()), interpolates between the market price and the
+    brain's raw probability in logit space.
 
-Entry-side pricing history (BaseBrain.evaluate()):
-  1. originally wang_transform() (probit shift toward 0.5) - had a crossover
-     bug that pushed the real output range AWAY from 0.5;
-  2. then logit_shrink() (proportional shrink toward 0.5) - fixed the
-     monotonicity bug but still manufactured a spurious YES edge on cheap
-     markets even when the brain agreed with the market (docs/reports/A1_TRADE_RATE_FINDINGS.md);
-  3. now market_anchored_shrink() - interpolates between market and brain in
-     logit space, so agreement yields zero edge and entry_k is a true
-     "trust the brain vs defer to market" dial.
-wang_transform() and logit_shrink() are retained only as reference/test
-implementations documenting (1) and (2); no production path calls them.
-See docs/reports/PHASE1_FINDINGS.md, docs/reports/A1_TRADE_RATE_FINDINGS.md and scripts/loop/PROGRESS.md.
+Design history (past tense): entry pricing first used a flat probit Wang
+shift, whose direction flipped at a lambda-dependent crossover point and so
+pushed real inputs away from 0.5. A proportional logit shrink toward 0.5
+fixed that but manufactured a spurious YES edge on cheap markets even when
+the brain agreed with the market. The market-anchored form replaced both:
+agreement yields zero edge, and entry_k is a true "trust the brain vs defer
+to market" dial. The two retired entry-side functions were deleted.
 """
 import math
 
@@ -62,66 +61,14 @@ def _clamp_prob(p: float) -> float:
     return max(_EPS, min(1.0 - _EPS, p))
 
 
-def wang_transform(p_true: float, lam: float) -> float:
-    """Flat-lambda Wang Transform: Phi(Phi^-1(p_true) + lam).
-
-    REFERENCE / TEST-ONLY as of the entry-side redesign below - no
-    production path calls this function any more (the exit-side PricingEngine
-    inlines its own probit shift; entry-side uses logit_shrink()). Retained as
-    the reference implementation of the bug that motivated logit_shrink(): a
-    constant probit-space shift is only "toward 0.5" on one side of a lambda-
-    dependent crossover point. For lam < 0, inputs with p_true > Phi(-lam)
-    actually get pushed AWAY from 0.5, not toward it - see
-    test_pricing_engine.py's characterization test and
-    scripts/phase3_validation.py.
-
-    lam < 0 pulls p_true toward 0.5 for most of [0, 1] (risk-averse); lam > 0
-    pushes it away for most of [0, 1]; lam == 0.0 is an exact passthrough.
-    Neither claim holds near the crossover point noted above.
-    """
-    if lam == 0.0:
-        return float(p_true)
-    p = _clamp_prob(p_true)
-    return float(norm.cdf(norm.ppf(p) + lam))
-
-
-def logit_shrink(p_true: float, k: float) -> float:
-    """Proportional shrink toward 0.5 in log-odds (logit) space.
-
-        p' = sigmoid(logit(p_true) * k),  k in [0, 1]
-
-    Replaces the old probit-space Wang shift (wang_transform() above) for
-    entry-side pricing (BaseBrain.evaluate(), config.entry_k). Unlike that
-    transform, this one is monotonic toward 0.5 for EVERY p_true in (0, 1)
-    and every k in [0, 1], by construction - there is no crossover point
-    where it reverses direction. See test_pricing_engine.py's property test
-    for the proof-by-sweep.
-
-    k = 1.0 is an exact passthrough (p_true unchanged). k = 0.0 collapses
-    every input to exactly 0.5 (total distrust of the raw probability).
-    k in between shrinks proportionally: p_true = 0.3 with k = 0.5 lands
-    halfway (in logit space) between 0.3 and 0.5.
-    """
-    if k >= 1.0:
-        return float(p_true)
-    if k <= 0.0:
-        return 0.5
-    p = _clamp_prob(p_true)
-    logit_p = math.log(p / (1.0 - p))
-    shrunk_logit = logit_p * k
-    return float(1.0 / (1.0 + math.exp(-shrunk_logit)))
-
-
 def market_anchored_shrink(p_true: float, market_price: float, k: float) -> float:
     """Trust-weighted interpolation between the market price and the brain's
     raw probability, in log-odds (logit) space:
 
         post = sigmoid( logit(market) + k * (logit(p_true) - logit(market)) )
 
-    This is the entry-side mechanism as of the market-anchored redesign
-    (BaseBrain.evaluate(), config.entry_k). It replaces BOTH the old
-    shrink-toward-0.5 step (logit_shrink) AND the separate model_weight
-    market blend - the interpolation IS the blend, with correct semantics:
+    This is the entry-side mechanism (BaseBrain.evaluate(), config.entry_k).
+    The interpolation IS the market blend:
 
         k = 0.0  -> post = market_price   (defer fully to the market; the
                                            brain is ignored)
@@ -129,14 +76,11 @@ def market_anchored_shrink(p_true: float, market_price: float, k: float) -> floa
         k in between -> trust that fraction of the brain's divergence from
                         the market, in logit space.
 
-    Key property that fixes the shrink-toward-0.5 bug: when the brain AGREES
-    with the market (p_true == market_price), post == market_price for every
-    k, so no edge is manufactured. logit_shrink pulled toward 0.5 instead,
-    which on a cheap market lifted the blended value above the price and
-    manufactured a spurious YES edge even on agreement (see
-    docs/reports/A1_TRADE_RATE_FINDINGS.md). This function is monotonic in p_true and
-    always lands between market_price and p_true - see
-    test_pricing_engine.py's property sweep.
+    Key property: when the brain AGREES with the market (p_true ==
+    market_price), post == market_price for every k, so no edge is
+    manufactured. The function is monotonic in p_true and always lands
+    between market_price and p_true - see test_pricing_engine.py's property
+    sweep.
 
     k is clamped to [0, 1] defensively (config validates it too).
     """

@@ -109,7 +109,7 @@ def test_not_tradable_below_min_ev():
 def test_raw_probability_clamped_to_unit_interval():
     # get_raw_probability() clamps the brain's raw output before Wang/blend/
     # cap ever see it - post_prob itself is no longer a raw passthrough
-    # (see brains/pricing_engine.py's wang_transform + market-blending in
+    # (see brains/pricing_engine.py's market_anchored_shrink in
     # evaluate()), so the clamp is verified on pre_prob directly.
     brain = HybridCryptoBrain()
     market = _make_market(price=0.50)

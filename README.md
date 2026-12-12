@@ -141,7 +141,7 @@ flowchart TD
 PolyBot/
 │
 ├── brains/                     # Fair-value pricing models
-│   ├── base.py                 # BaseBrain: entry-side Wang Transform → blend, EV, Kelly sizing
+│   ├── base.py                 # BaseBrain: entry-side market-anchored blend, EV, Kelly sizing
 │   ├── crypto.py               # HybridCryptoBrain: Black-Scholes → raw probability
 │   ├── economy.py              # EconomyBrain: normal distribution on macro indicators
 │   └── pricing_engine.py       # PricingEngine: hierarchical Wang Transform (exit-side decay check only)
@@ -233,10 +233,7 @@ These raw models are often overconfident — near-certain probabilities on deep 
 
 **Market-anchored trust blend** (`ENTRY_K`, default `0.4`) — interpolates between the market price and the brain's raw probability in log-odds space: `post = sigmoid(logit(market) + ENTRY_K * (logit(brain) - logit(market)))`. `ENTRY_K` is a trust dial in `[0,1]`: `0` defers fully to the market (the brain is ignored), `1` trusts the brain fully, and in between trusts that fraction of the brain's divergence from the market. When the brain agrees with the market, `post == market` — so the model only moves the price when it genuinely disagrees, and never manufactures edge from nothing.
 
-This is the third entry-side design, and each change fixed a concrete defect in the last:
-- the original **Wang Transform** (`Φ(Φ⁻¹(p) + λ)`, `WANG_LAMBDA=-0.75`) had a crossover bug that pushed the real output range *away* from 0.5 (`docs/reports/PHASE1_FINDINGS.md`);
-- a **shrink-toward-0.5 + separate market blend** fixed monotonicity but manufactured a spurious YES edge on cheap markets even when the brain agreed with the market — on a market priced 0.10 with the brain also at 0.10, it produced a +60% YES EV out of nothing (`docs/reports/A1_TRADE_RATE_FINDINGS.md`);
-- the current **market-anchored** form eliminates that by anchoring on the market instead of 0.5.
+Design history: this is the third entry-side design, and each change fixed a concrete defect in the last. The original flat probit Wang shift (`WANG_LAMBDA=-0.75`) had a crossover bug that pushed the real output range *away* from 0.5. A shrink toward 0.5 plus a separate market blend fixed monotonicity but manufactured a spurious YES edge on cheap markets even when the brain agreed with the market (market at 0.10, brain at 0.10, yet +60% YES EV out of nothing). The market-anchored form eliminates that by anchoring on the market instead of 0.5. The two retired functions were deleted.
 
 The default `ENTRY_K=0.4` is a **conservative, market-leaning starting value**, not a fitted one: two analyses (`docs/reports/PHASE1_FINDINGS.md`, `docs/reports/A1_TRADE_RATE_FINDINGS.md`) found the brain's divergence from the market carries no usable signal yet in the traded range, so the model should only lightly influence price until forward dry-run data (`scripts/forward_calibration.py`) earns more trust. Raise it toward 1.0 only on that evidence.
 
@@ -368,7 +365,7 @@ MIN_TTE_MINUTES=60
 MAX_TTE_DAYS=180
 
 # Entry-side calibration (see BaseBrain.evaluate() in brains/base.py):
-# logit shrink -> market blending, applied to every brain's raw
+# market-anchored blend (ENTRY_K), applied to every brain's raw
 # probability before EV is computed.
 PRICING_MODE=wang            # "wang" or "legacy" (legacy = brain's raw probability, no calibration)
 ENTRY_K=0.4                  # trust dial [0,1]; 0 = market only, 1 = brain only. Conservative default, not fitted - see docs/reports/A1_TRADE_RATE_FINDINGS.md
