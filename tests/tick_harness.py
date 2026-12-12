@@ -5,8 +5,8 @@ one tick at a time through SequentialTradingPipeline.tick().
     sw.write_live_trading_requested(ctx.db_path, True)
     await pipeline.tick()
 
-Hunting finds nothing (QuietScanner) and arbitrage is off unless a test
-turns it on, so a tick only does what the test sets up.
+Hunting finds nothing (QuietScanner), so a tick only does what the test
+sets up.
 """
 
 from __future__ import annotations
@@ -61,25 +61,6 @@ class FixedMarketScanner:
         pass
 
 
-class StaticEvents:
-    """PolymarketClient stand-in for the strategy scan."""
-
-    def get_multi_outcome_events(self, limit=100):
-        return []
-
-
-class FixedSignals:
-    """Strategy that emits the same signals on every scan."""
-
-    strategy_type = "arbitrage"
-
-    def __init__(self, signals: list):
-        self.signals = list(signals)
-
-    async def scan(self, events):
-        return list(self.signals)
-
-
 def make_tick_pipeline(
     tmp_path,
     paper: Optional[FakeVenue] = None,
@@ -102,7 +83,6 @@ def make_tick_pipeline(
         trading_mode="dry_run" if active == "paper" else "live_run",
         min_ev=0.30, bankroll_usd=1000.0, daily_limit_usd=15.0, max_bet_size_usd=3.0,
         max_daily_trades=10, min_trading_balance=1.0, loop_delay_seconds=0.01,
-        enable_arbitrage=False,
     )
     bridge = DataBridge()
     bridge.current_balance = balance
@@ -123,7 +103,6 @@ def make_tick_pipeline(
         hunter=ctx.scanner, db_path=db_path, ledger=ctx.ledger, venues=ctx.venues,
     )
     pipeline = SequentialTradingPipeline(ctx=ctx, log_func=log_func, delay=0.01, clock=clock)
-    pipeline.polymarket_client = StaticEvents()
     return pipeline, ctx, rows
 
 

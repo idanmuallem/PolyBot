@@ -90,3 +90,15 @@ def test_from_env_no_model_weight_no_warning(monkeypatch, caplog):
     with caplog.at_level(logging.WARNING):
         TradingConfig.from_env()
     assert "MODEL_WEIGHT" not in caplog.text
+
+
+def test_leftover_arbitrage_settings_are_ignored(monkeypatch, tmp_path):
+    """An env or config.json that still sets the removed arbitrage fields loads."""
+    monkeypatch.setenv("ENABLE_ARBITRAGE", "true")
+    monkeypatch.setenv("ARBITRAGE_DAILY_LIMIT_USD", "50")
+    cfg = TradingConfig.from_env()
+    assert not hasattr(cfg, "enable_arbitrage")
+
+    path = tmp_path / "config.json"
+    path.write_text('{"enable_arbitrage": true, "arbitrage_daily_limit_usd": 50, "min_ev": 0.4}')
+    assert TradingConfig.from_file(str(path)).min_ev == 0.4

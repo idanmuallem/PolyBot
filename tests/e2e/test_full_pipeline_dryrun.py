@@ -15,7 +15,6 @@ from core.models import MarketData
 from core.trading_config import TradingConfig
 from core.wallet_context import WalletContext
 from hunters.crypto import CryptoHunter
-from core.polymarket_client import PolymarketClient
 from hunters.scanner import PolymarketScannerHunter
 from tests.venue_harness import open_book_venue
 from trading.executor import TradeExecutor
@@ -109,8 +108,7 @@ async def test_single_pipeline_loop_dry_run(tmp_path):
     with patch.object(TradeExecutor, "get_open_positions", return_value=[]), \
          patch.object(TradeExecutor, "get_balance", return_value=100.0), \
          patch.object(CryptoHunter, "hunt", return_value=sample_market), \
-         patch.object(CryptoHunter, "get_live_truth", return_value=97_000.0), \
-         patch.object(PolymarketClient, "get_multi_outcome_events", return_value=[]):
+         patch.object(CryptoHunter, "get_live_truth", return_value=97_000.0):
 
         _wire_ctx(ctx, spy_log)
         pipeline = SequentialTradingPipeline(ctx=ctx, log_func=spy_log, delay=0.01)
@@ -230,8 +228,7 @@ async def test_full_pipeline_loop_dry_run_wang_mode(tmp_path):
     with patch.object(TradeExecutor, "get_open_positions", return_value=[]), \
          patch.object(TradeExecutor, "get_balance", return_value=100.0), \
          patch.object(CryptoHunter, "hunt", return_value=sample_market), \
-         patch.object(CryptoHunter, "get_live_truth", return_value=93_000.0), \
-         patch.object(PolymarketClient, "get_multi_outcome_events", return_value=[]):
+         patch.object(CryptoHunter, "get_live_truth", return_value=93_000.0):
 
         _wire_ctx(ctx, spy_log)
         pipeline = SequentialTradingPipeline(ctx=ctx, log_func=spy_log, delay=0.01)

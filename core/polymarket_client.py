@@ -11,9 +11,8 @@ here instead of from hunters/scanner.py, so it doesn't pay for the hunting/prici
 import chain it never uses.
 """
 
-from typing import Any, Dict, List
+from typing import Any
 
-from curl_cffi import requests as crequests
 
 try:
     from py_clob_client.client import ClobClient          # type: ignore[reportMissingImports]
@@ -30,26 +29,6 @@ class PolymarketClient:
     """Wrapper around the Polymarket gamma-api for event searching."""
 
     BASE_URL = "https://gamma-api.polymarket.com/events"
-
-    def get_multi_outcome_events(self, limit: int = 100, offset: int = 0) -> List[Dict[str, Any]]:
-        """Fetch active events with no keyword filter, for strategies (e.g.
-        EventSumStrategy) that need to see whole events — including all of
-        their outcome markets — rather than search by a single keyword like
-        the domain hunters do.
-        """
-        params = {
-            "active": "true",
-            "closed": "false",
-            "limit": limit,
-            "offset": offset,
-            "order": "volume",
-            "ascending": "false",
-        }
-        resp = crequests.get(self.BASE_URL, params=params, impersonate="chrome120", timeout=15)
-        if resp.status_code != 200:
-            return []
-        events = resp.json()
-        return events if events else []
 
     def get_proxy_balance(self, proxy_address: str, private_key: str) -> float:
         """Fetch proxy wallet USDC balance from Polymarket CLOB API.

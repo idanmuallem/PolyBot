@@ -105,8 +105,8 @@ class Account:
     # -- budget ---------------------------------------------------------------
 
     def reserve(self, strategy: str, usd: float, trades: int = 1) -> "Approved | Refused":
-        """May *strategy* spend *usd* on *trades* trades now (an arbitrage
-        basket is one trade per leg)?
+        """May *strategy* spend *usd* on *trades* trades now (a basket
+        is one trade per leg)?
 
         Refused if the trades don't all fit in today's per-strategy or
         account-wide trade count, or nothing is left of today's budget.
@@ -176,19 +176,15 @@ class Account:
 
     def _strategy_limit(self, strategy: str) -> float:
         cfg = self._config
-        limits = {
-            "arbitrage": cfg.arbitrage_daily_limit_usd,
-            "crypto": cfg.crypto_daily_limit_usd,
-        }
-        return float(limits.get(strategy, cfg.daily_limit_usd))
+        if strategy == "crypto":
+            return float(cfg.crypto_daily_limit_usd)
+        return float(cfg.daily_limit_usd)
 
     def _strategy_max_trades(self, strategy: str) -> int:
         cfg = self._config
-        caps = {
-            "arbitrage": cfg.arbitrage_max_daily_trades,
-            "crypto": cfg.crypto_max_daily_trades,
-        }
-        return int(caps.get(strategy, cfg.max_daily_trades))
+        if strategy == "crypto":
+            return int(cfg.crypto_max_daily_trades)
+        return int(cfg.max_daily_trades)
 
     def _remaining_budget(self, strategy: str) -> float:
         # Per-strategy limits may sum past daily_limit_usd (TradingConfig

@@ -79,6 +79,5 @@ check_key MAX_BET_SIZE_USD max_bet_size_usd
 check_key BANKROLL_USD bankroll_usd
 check_key KELLY_FRACTION kelly_fraction
 check_key MAX_DRAWDOWN_PCT max_drawdown_pct
-check_key ENABLE_ARBITRAGE enable_arbitrage
 
 exit "$FAIL"

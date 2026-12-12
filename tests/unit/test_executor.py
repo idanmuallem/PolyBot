@@ -1,4 +1,3 @@
-import asyncio
 
 import pytest
 
@@ -352,11 +351,11 @@ def test_dry_run_venue_raising_on_sell_is_not_reported_as_success():
     assert executor.sell_position("stuck_tok", 1000.0, 0.0005, log_func=lambda *a, **kw: None) is False
 
 
-# ── execute_arbitrage_group (Phase 3: limit order timeout + partial fills) ──
+# ── Live buys and sells go through the ClobVenue ─────────────────────────────
 
 def _live_executor(filled_by_token: dict):
-    """A TradeExecutor on a ClobVenue over a stub CLOB client: each leg's
-    order id is order_<token>, and get_order reports filled_by_token."""
+    """A TradeExecutor on a ClobVenue over a stub CLOB client: each order id
+    is order_<token>, and get_order reports filled_by_token."""
     from tests.unit.test_clob_venue import StubClobClient
     from trading.clob_venue import ClobVenue
     client = StubClobClient(
@@ -369,52 +368,6 @@ def _live_executor(filled_by_token: dict):
     )
     return executor, client
 
-
-def test_live_arbitrage_group_all_legs_fill_returns_success():
-    executor, client = _live_executor({"A": 3.0, "B": 2.0})
-
-    result = _run_arb(executor, [
-        {"token_id": "A", "price": 0.30, "shares": 3.0, "side": "YES", "bet_amount_usd": 0.9},
-        {"token_id": "B", "price": 0.40, "shares": 2.0, "side": "YES", "bet_amount_usd": 0.8},
-    ])
-
-    assert client.orders == [("A", 0.3, "BUY", 3.0), ("B", 0.4, "BUY", 2.0)]
-    assert result["success"] is True
-    assert result["arb_sets"] == 2.0  # min(3.0, 2.0)
-    assert result["unfilled"] == []
-    assert result["fills"] == {"A": 3.0, "B": 2.0}
-
-
-def test_live_arbitrage_group_zero_fill_leg_cancels_every_order():
-    executor, client = _live_executor({"A": 3.0, "B": 0.0})
-
-    result = _run_arb(executor, [
-        {"token_id": "A", "price": 0.30, "shares": 3.0, "side": "YES", "bet_amount_usd": 0.9},
-        {"token_id": "B", "price": 0.40, "shares": 2.0, "side": "YES", "bet_amount_usd": 0.8},
-    ])
-
-    assert result["success"] is False
-    assert result["arb_sets"] == 0
-    assert result["unfilled"] == ["B"]
-    # Both legs' resting orders get cancelled -- no arbitrage without leg B.
-    assert sorted(client.cancelled) == ["order_A", "order_B"]
-
-
-def test_live_arbitrage_group_uneven_fills_computes_surplus():
-    executor, _ = _live_executor({"A": 3.0, "B": 10.0, "C": 5.0})
-
-    result = _run_arb(executor, [
-        {"token_id": "A", "price": 0.30, "shares": 3.0, "side": "YES", "bet_amount_usd": 0.9},
-        {"token_id": "B", "price": 0.30, "shares": 10.0, "side": "YES", "bet_amount_usd": 3.0},
-        {"token_id": "C", "price": 0.30, "shares": 5.0, "side": "YES", "bet_amount_usd": 1.5},
-    ])
-
-    assert result["success"] is True
-    assert result["arb_sets"] == 3.0
-    assert result["surplus"] == {"B": 7.0, "C": 2.0}
-
-
-# ── Live buys and sells go through the ClobVenue ─────────────────────────────
 
 def test_live_buy_posts_the_order_and_logs_live_trade_under_the_market_asset_type():
     executor, client = _live_executor({})
@@ -447,187 +400,6 @@ def test_live_sell_posts_a_sell_at_the_given_price():
     assert sale.shares == 10.0
     assert client.orders == [("tok1", 0.55, "SELL", 10.0)]
     assert rows == ["SELL"]
-
-
-# ── Paper arbitrage: limit orders through the Venue ─────────────────────────
-#
-# Paper-mode arbitrage places limit orders (capping the price paid per leg)
-# on the Venue rather than walking the book. A FakeVenue stands in for the
-# paper engine: listed legs fill at their listed price, unlisted legs never
-# fill.
-
-def _arb_venue(listed: dict, cash=1000.0):
-    from trading.fake_venue import FakeVenue
-    from trading.venue import MarketRef
-    venue = FakeVenue(cash=cash)
-    for token_id, price in listed.items():
-        venue.set_price(MarketRef(yes_token_id=token_id), "YES", price)
-    return venue
-
-
-def _leg(token_id, price, usd):
-    return {"token_id": token_id, "price": price, "shares": round(usd / price, 2),
-            "side": "YES", "bet_amount_usd": usd}
-
-
-def _run_arb(executor, legs, timeout=0.05):
-    return asyncio.run(executor.execute_arbitrage_group(
-        legs=legs, timeout_seconds=timeout, log_func=lambda *a, **kw: None,
-    ))
-
-
-def test_paper_limit_arbitrage_group_all_legs_fill_returns_success():
-    venue = _arb_venue({"A": 0.30, "B": 0.40})
-    executor = _make_executor(venue=venue)
-
-    result = _run_arb(executor, [_leg("A", 0.30, 3.0), _leg("B", 0.40, 2.0)])
-
-    assert result["success"] is True
-    assert result["arb_sets"] == pytest.approx(5.0)
-    assert result["unfilled"] == []
-    assert result["fills"] == {"A": pytest.approx(10.0), "B": pytest.approx(5.0)}
-
-
-def test_paper_limit_arbitrage_limit_price_is_the_raw_leg_price():
-    """No premium above the scan-time leg price -- the same price the live
-    path submits at, so paper doesn't fill more easily than live would."""
-    venue = _arb_venue({"A": 0.31})  # one tick above the leg price
-    executor = _make_executor(venue=venue)
-
-    result = _run_arb(executor, [_leg("A", 0.30, 3.0)])
-
-    assert result["success"] is False
-    assert result["unfilled"] == ["A"]
-
-
-def test_paper_limit_arbitrage_group_never_filled_leg_voids_group_and_cancels():
-    from trading.venue import MarketRef
-    venue = _arb_venue({"A": 0.30})  # B never listed: its limit never fills
-    executor = _make_executor(venue=venue)
-
-    result = _run_arb(executor, [_leg("A", 0.30, 3.0), _leg("B", 0.40, 2.0)])
-
-    assert result["success"] is False
-    assert result["arb_sets"] == 0
-    assert result["unfilled"] == ["B"]
-    assert result["fills"]["A"] == pytest.approx(10.0)  # the real fill is preserved
-    assert result["fills"]["B"] == 0.0
-    # B's resting order was cancelled: a later price move can't fill it.
-    venue.set_price(MarketRef(yes_token_id="B"), "YES", 0.40)
-    venue.poll_limit_orders([])
-    assert [p.token_id for p in venue.open_positions()] == ["A"]
-
-
-def test_paper_limit_arbitrage_group_uneven_fills_computes_surplus():
-    venue = _arb_venue({"A": 0.30, "B": 0.30, "C": 0.30})
-    executor = _make_executor(venue=venue)
-
-    result = _run_arb(executor, [_leg("A", 0.30, 1.5), _leg("B", 0.30, 3.0), _leg("C", 0.30, 2.1)])
-
-    assert result["success"] is True
-    assert result["arb_sets"] == pytest.approx(5.0)
-    assert result["surplus"] == {"B": pytest.approx(5.0), "C": pytest.approx(2.0)}
-
-
-def test_a_part_filled_paper_leg_is_not_left_unsettled():
-    """Paper closes an order on its first fill, so the cancel that finds
-    nothing to cancel doesn't mean anything is still resting."""
-    from trading.venue import MarketRef
-    venue = _arb_venue({"A": 0.30, "B": 0.40})
-    venue.limit_depth(MarketRef(yes_token_id="A"), "YES", 1.0)
-
-    result = _run_arb(_make_executor(venue=venue), [_leg("A", 0.30, 3.0), _leg("B", 0.40, 2.0)])
-
-    assert result["fills"]["A"] == pytest.approx(1.0)
-    assert result["unsettled"] == {}
-
-
-# ── Live arbitrage rows match main's live path ───────────────────────────────
-
-def _run_arb_logged(executor, legs, timeout=0.05):
-    rows = []
-    asyncio.run(executor.execute_arbitrage_group(
-        legs=legs, timeout_seconds=timeout,
-        log_func=lambda level, asset, token, payload: rows.append((level, asset, token, payload)),
-    ))
-    return rows
-
-
-def _reasons(rows, level):
-    return [payload.get("reason") for lvl, _a, _t, payload in rows if lvl == level]
-
-
-def _live_legs(*specs):
-    return [{"token_id": t, "price": p, "shares": s, "side": "YES", "bet_amount_usd": round(p * s, 2),
-             "group_id": "g"} for t, p, s in specs]
-
-
-def test_live_arbitrage_all_legs_filled_reason():
-    executor, _ = _live_executor({"A": 3.0, "B": 2.0})
-
-    rows = _run_arb_logged(executor, _live_legs(("A", 0.30, 3.0), ("B", 0.40, 2.0)))
-
-    assert _reasons(rows, "ARBITRAGE-FILL") == ["all_legs_filled"]
-
-
-def test_live_arbitrage_unfilled_leg_is_insufficient_liquidity_and_cancels_are_logged():
-    executor, client = _live_executor({"A": 3.0, "B": 0.0})
-
-    rows = _run_arb_logged(executor, _live_legs(("A", 0.30, 3.0), ("B", 0.40, 2.0)))
-
-    assert "insufficient_liquidity" in _reasons(rows, "REJECTED")
-    cancels = [(token, payload) for lvl, _a, token, payload in rows if lvl == "CANCEL"]
-    assert sorted(token for token, _ in cancels) == ["order_A", "order_B"]
-    assert all(p["reason"] == "partial_fill_no_arb" and p["group_id"] == "g" and "response" in p
-               for _, p in cancels)
-
-
-def test_live_arbitrage_failed_cancel_is_logged_as_cancel_error():
-    executor, client = _live_executor({"A": 3.0, "B": 0.0})
-
-    def broken_cancel(order_id):
-        raise RuntimeError("clob down")
-    client.cancel = broken_cancel
-
-    rows = _run_arb_logged(executor, _live_legs(("A", 0.30, 3.0), ("B", 0.40, 2.0)))
-
-    errors = [payload for lvl, _a, _t, payload in rows if lvl == "CANCEL-ERROR"]
-    assert len(errors) == 2
-    assert all(p["reason"] == "cancel_failed" and "clob down" in p["error"] for p in errors)
-
-
-def test_live_arbitrage_placement_failure_logs_the_response():
-    executor, client = _live_executor({})
-    client.order_response = {"errorMsg": "not enough balance"}
-
-    rows = _run_arb_logged(executor, _live_legs(("A", 0.30, 3.0)))
-
-    errors = [payload for lvl, _a, _t, payload in rows if lvl == "EXECUTION-ERROR"]
-    assert errors == [{"reason": "order_placement_failed", "group_id": "g",
-                       "response": {"errorMsg": "not enough balance"}}]
-
-
-def test_live_arbitrage_orders_the_legs_share_count():
-    """The leg's own share count is ordered, not one re-derived from its dollars."""
-    executor, client = _live_executor({"A": 7.0})
-
-    _run_arb_logged(executor, [
-        {"token_id": "A", "price": 0.30, "shares": 7.0, "side": "YES", "bet_amount_usd": 3.0},
-    ])
-
-    assert client.orders == [("A", 0.3, "BUY", 7.0)]
-
-
-def test_paper_arbitrage_keeps_its_own_reasons():
-    venue = _arb_venue({"A": 0.30})
-    rows = _run_arb_logged(_make_executor(venue=venue), [_leg("A", 0.30, 3.0), _leg("B", 0.40, 2.0)])
-
-    assert "limit_order_not_filled" in _reasons(rows, "REJECTED")
-    assert not [r for r in rows if r[0] in ("CANCEL", "CANCEL-ERROR")]
-
-    venue = _arb_venue({"A": 0.30})
-    rows = _run_arb_logged(_make_executor(venue=venue), [_leg("A", 0.30, 3.0)])
-    assert _reasons(rows, "ARBITRAGE-FILL") == ["all_legs_filled_via_limit_order"]
 
 
 # ── An entry reports what was ordered: the Ledger records exactly that ───────
