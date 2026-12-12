@@ -15,7 +15,7 @@ core.wallet_manager.build_wallet_runtime for component wiring), and runs
 the trading loop directly.
 
 State is shared with the dashboard process entirely through the existing
-SQLite database (trades.db, WAL mode) — see ui/data_manager.py's
+SQLite database (trades.db, WAL mode) — see store/writer.py's
 engine_status/engine_control/open_positions tables. No networking, no IPC.
 
 Per design: if this process crashes, it stays dead until the container is

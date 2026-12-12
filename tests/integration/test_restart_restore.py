@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-import ui.data_manager as dm
+import store.writer as sw
 from core.bridge import DataBridge
 from core.runtime_env import restore_wallet_state
 from core.trading_config import TradingConfig
@@ -30,7 +30,7 @@ def test_state_after_restart_matches_state_before(tmp_path):
     ledger.record_entry(token_id="legA", condition_id="c2", side="YES", shares=10.0, price=0.30,
                         venue="paper", strategy="arbitrage", group_id="g1",
                         at=f"{today} 10:00:00")
-    dm.write_engine_status(db, balance=987.0, starting_balance=1000.0, position_value=13.0,
+    sw.write_engine_status(db, balance=987.0, starting_balance=1000.0, position_value=13.0,
                            unrealized_pnl=0.0, watch_only=False)
     held_before = Ledger(db).open_positions()
 

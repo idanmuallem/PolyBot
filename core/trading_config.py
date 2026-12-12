@@ -26,12 +26,12 @@ DEFAULT_DAILY_LIMIT_USD = 15.0
 # This is the third entry-side design. It replaced (1) the old WANG_LAMBDA
 # probit shift (crossover bug) and (2) a shrink-toward-0.5 step + separate
 # model_weight blend, which manufactured a spurious YES edge on cheap markets
-# even on brain/market agreement (see docs/reports/A1_TRADE_RATE_FINDINGS.md). entry_k
+# even on brain/market agreement. entry_k
 # now subsumes the old model_weight.
 #
 # Default (0.4) is a CONSERVATIVE, MARKET-LEANING starting value, not a fitted
-# calibration. Two independent analyses (docs/reports/PHASE1_FINDINGS.md: r=-0.103,
-# p=0.189; docs/reports/A1_TRADE_RATE_FINDINGS.md) found the brain's divergence from the
+# calibration. Two independent analyses (historical backtest: r=-0.103,
+# p=0.189; and a trade-rate analysis) found the brain's divergence from the
 # market carries no usable signal yet in the traded range - the market is at
 # least as well calibrated as the brain - so the model should only lightly
 # influence price (defer mostly to market) until forward dry-run data, via
@@ -130,20 +130,20 @@ class TradingConfig:
                 f"TRADING_MODE must be 'dry_run' or 'live_run', got '{self.trading_mode}'"
             )
 
-        # entry_k is a shrink strength that must live in [0, 1] (see
-        # brains/pricing_engine.logit_shrink). A value outside that range is
-        # almost always a mistake - most dangerously a leftover WANG_LAMBDA
-        # value (e.g. -0.75) mis-mapped onto entry_k, which logit_shrink would
-        # silently treat as k<=0, i.e. TOTAL distrust (every probability -> 0.5)
-        # rather than the intended behavior. Clamp loudly instead of failing
+        # entry_k is a trust weight that must live in [0, 1] (see
+        # brains/pricing_engine.market_anchored_shrink). A value outside that
+        # range is almost always a mistake - most dangerously a leftover
+        # WANG_LAMBDA value (e.g. -0.75) mis-mapped onto entry_k, which the
+        # blend would silently treat as k<=0, i.e. TOTAL deference to the
+        # market (the brain ignored) rather than the intended behavior. Clamp loudly instead of failing
         # closed, so a bad env var never silently neuters the model.
         if not (0.0 <= self.entry_k <= 1.0):
             clamped = max(0.0, min(1.0, self.entry_k))
             logging.warning(
                 "entry_k=%.4f is outside [0.0, 1.0]; clamping to %.4f. If this "
                 "came from a leftover WANG_LAMBDA value, note the semantics "
-                "changed: ENTRY_K is a shrink strength in [0,1] (1.0 = no "
-                "shrink), not a probit lambda. See brains/pricing_engine.py.",
+                "changed: ENTRY_K is a trust weight in [0,1] (1.0 = trust "
+                "the brain fully), not a probit lambda. See brains/pricing_engine.py.",
                 self.entry_k, clamped,
             )
             self.entry_k = clamped

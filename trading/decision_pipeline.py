@@ -26,7 +26,7 @@ from trading.kelly import kelly_bet_size
 from trading.venue import (
     most_fee_on_buy,
 )
-from ui import data_manager
+from store import reader as store_reader
 
 
 @dataclass
@@ -506,11 +506,11 @@ class SequentialTradingPipeline:
         Polled from engine_control (DB) rather than read off self.bridge:
         the dashboard runs as a separate OS process (see run_engine.py).
         Defaults to paper when no control row exists yet (see
-        data_manager.read_live_trading_requested()). A mode with no Venue
+        store_reader.read_live_trading_requested()). A mode with no Venue
         (live without a usable CLOB client) is refused, logged once per
         request.
         """
-        wanted = "live" if data_manager.read_live_trading_requested(self.db_path) else "paper"
+        wanted = "live" if store_reader.read_live_trading_requested(self.db_path) else "paper"
         current = self.venue.name
         if wanted == current:
             self._refused_mode = None
@@ -638,14 +638,14 @@ def _default_log_func(ctx: WalletContext):
     This is what run_engine.py actually uses today (it calls
     run_market_monitor(ctx) with no log_func) — the dashboard no longer
     builds a richer one of its own; it now reads the same hunt_history rows
-    back out via ui/data_manager.py's query functions instead (see
+    back out via store/reader.py's query functions instead (see
     get_terminal_feed(), get_level_counts(), etc.). A future caller that
     wants different logging behavior can still pass its own log_func here.
     """
-    import ui.data_manager as data_manager
+    from store import writer as store_writer
 
     def _log(level, asset_type, token_id, payload):
-        data_manager.log_event(ctx.bridge, level, asset_type, token_id, payload, db_path=ctx.db_path)
+        store_writer.log_event(ctx.bridge, level, asset_type, token_id, payload, db_path=ctx.db_path)
 
     return _log
 

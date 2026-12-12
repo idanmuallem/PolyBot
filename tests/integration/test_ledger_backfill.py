@@ -12,7 +12,7 @@ from functools import partial
 
 import pytest
 
-import ui.data_manager as dm
+import store.writer as sw
 from trading.ledger import Ledger
 from trading.ledger_backfill import backfill_hunt_history
 
@@ -37,7 +37,7 @@ def _seed(db_path, rows):
 def init_db_reads_log_times_as_utc(monkeypatch):
     """init_db reads log times in the host's zone; pin it to UTC so the times
     asserted below don't depend on the machine running the tests."""
-    monkeypatch.setattr(dm, "backfill_hunt_history", partial(backfill_hunt_history, log_tz=timezone.utc))
+    monkeypatch.setattr(sw, "backfill_hunt_history", partial(backfill_hunt_history, log_tz=timezone.utc))
 
 
 def _model_entry_rows(ts, yes_token, exec_token, side, price, shares, bet, level="DRY-RUN",
@@ -67,7 +67,7 @@ def db(tmp_path):
 def test_paper_model_entry_is_backfilled_once_with_its_entry_details(db):
     _seed(db, _model_entry_rows("2026-09-01 10:00:00", "yes1", "yes1", "YES", 0.40, 25.0, 10.0))
 
-    dm.init_db(db)
+    sw.init_db(db)
 
     ledger = Ledger(db)
     [holding] = ledger.open_positions()
@@ -94,7 +94,7 @@ def test_live_no_side_entry_with_json_payloads_holds_the_no_token(db):
                              level="LIVE-TRADE")
     _seed(db, [(ts, lvl, at, tok, json.dumps(p)) for ts, lvl, at, tok, p in rows])
 
-    dm.init_db(db)
+    sw.init_db(db)
 
     ledger = Ledger(db)
     holding = ledger.holding("no2")
@@ -115,7 +115,7 @@ def test_legacy_paper_trade_row_with_fair_key_is_an_entry(db):
          {"market_name": "ETH up?", "fair": 0.7, "side": "YES", "bet_usd": 10.0, "executed": True}),
     ])
 
-    dm.init_db(db)
+    sw.init_db(db)
 
     holding = Ledger(db).holding("eth1")
     assert holding.venue == "paper"
@@ -128,7 +128,7 @@ def test_executor_fill_without_track_is_not_an_entry(db):
     rows = _model_entry_rows("2026-09-01 10:00:00", "yes1", "yes1", "YES", 0.40, 25.0, 10.0)
     _seed(db, rows[:2])
 
-    dm.init_db(db)
+    sw.init_db(db)
 
     assert Ledger(db).transactions() == []
 
@@ -155,7 +155,7 @@ def _arbitrage_rows(ts, group_id, reason="all_legs_filled_via_limit_order"):
 def test_arbitrage_legs_are_backfilled_once_per_filled_leg_with_their_group(db):
     _seed(db, _arbitrage_rows("2026-09-03 12:00:00", "grp1"))
 
-    dm.init_db(db)
+    sw.init_db(db)
 
     ledger = Ledger(db)
     holdings = {h.token_id: h for h in ledger.open_positions()}
@@ -172,7 +172,7 @@ def test_arbitrage_legs_are_backfilled_once_per_filled_leg_with_their_group(db):
 def test_live_arbitrage_fill_tags_its_legs_live(db):
     _seed(db, _arbitrage_rows("2026-09-03 12:00:00", "grp1", reason="all_legs_filled"))
 
-    dm.init_db(db)
+    sw.init_db(db)
 
     assert {h.venue for h in Ledger(db).open_positions()} == {"live"}
 
@@ -183,7 +183,7 @@ def test_arbitrage_unwind_sale_closes_the_leg(db):
          {"message": "[DRY-RUN] Would SELL", "price": 0.40, "shares": 5.0}),
     ])
 
-    dm.init_db(db)
+    sw.init_db(db)
 
     ledger = Ledger(db)
     assert ledger.holding("legB_no").shares == pytest.approx(20.0)
@@ -212,7 +212,7 @@ def test_take_profit_sale_closes_the_position_with_realized_pnl(db):
     _seed(db, _model_entry_rows("2026-09-01 10:00:00", "yes1", "yes1", "YES", 0.40, 25.0, 10.0)
           + _sell_rows("2026-09-01 14:00:00", "yes1", 0.60, 25.0, 0.40))
 
-    dm.init_db(db)
+    sw.init_db(db)
 
     ledger = Ledger(db)
     assert ledger.open_positions() == []
@@ -227,7 +227,7 @@ def test_failed_sell_attempt_is_not_a_sale(db):
           + _sell_rows("2026-09-01 14:00:00", "yes1", 0.30, 25.0, 0.40, reason="STOP-LOSS",
                        sold=False))
 
-    dm.init_db(db)
+    sw.init_db(db)
 
     ledger = Ledger(db)
     assert ledger.holding("yes1").shares == pytest.approx(25.0)
@@ -240,7 +240,7 @@ def test_repeated_phantom_sells_after_a_position_closed_are_skipped(db):
           + _sell_rows("2026-09-01 14:00:30", "yes1", 0.60, 25.0, 0.40)
           + _sell_rows("2026-09-01 14:01:00", "yes1", 0.60, 25.0, 0.40))
 
-    dm.init_db(db)
+    sw.init_db(db)
 
     ledger = Ledger(db)
     assert [t["kind"] for t in ledger.transactions()] == ["SELL", "BUY"]
@@ -253,7 +253,7 @@ def test_live_sell_is_a_live_sale(db):
     _seed(db, rows + _sell_rows("2026-09-02 15:00:00", "no2", 0.20, 33.33, 0.30,
                                 reason="STOP-LOSS", level="SELL"))
 
-    dm.init_db(db)
+    sw.init_db(db)
 
     sale = Ledger(db).transactions()[0]
     assert (sale["kind"], sale["venue"], sale["reason"], sale["side"]) == ("SELL", "live", "STOP-LOSS", "NO")
@@ -266,7 +266,7 @@ def test_paper_resolution_pays_out_and_closes_the_position(db):
             "market_name": "Will BTC exceed $100k?", "payout": 0.0, "sold": True}),
     ])
 
-    dm.init_db(db)
+    sw.init_db(db)
 
     ledger = Ledger(db)
     assert ledger.open_positions() == []
@@ -285,7 +285,7 @@ def test_live_gave_up_expiry_is_unconfirmed(db):
             "market_name": "cond2", "sold": False, "reason": "Gave up selling"}),
     ])
 
-    dm.init_db(db)
+    sw.init_db(db)
 
     ledger = Ledger(db)
     assert ledger.open_positions() == []
@@ -306,10 +306,10 @@ def _full_history():
 def test_backfill_runs_once_across_repeated_inits(db):
     _seed(db, _full_history())
 
-    dm.init_db(db)
+    sw.init_db(db)
     first = Ledger(db).transactions()
-    dm.init_db(db)
-    dm.init_db(db)
+    sw.init_db(db)
+    sw.init_db(db)
 
     assert Ledger(db).transactions() == first
     assert len(first) == 5
@@ -330,13 +330,13 @@ def test_interrupted_backfill_commits_nothing_and_completes_on_next_init(db, mon
         return real_record_entry(self, **kw)
 
     monkeypatch.setattr(Ledger, "record_entry", crash_on_third_entry)
-    dm.init_db(db)  # must not raise: the process still starts
+    sw.init_db(db)  # must not raise: the process still starts
     with sqlite3.connect(db) as conn:
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     assert Ledger(db).transactions() == []
 
     monkeypatch.setattr(Ledger, "record_entry", real_record_entry)
-    dm.init_db(db)
+    sw.init_db(db)
 
     assert len(Ledger(db).transactions()) == 5
 
@@ -349,14 +349,14 @@ def test_history_already_in_the_ledger_is_not_backfilled_again(db):
     Ledger(db).record_entry(token_id="yes9", condition_id="c9", side="YES", shares=20.0, price=0.5,
                             venue="paper", strategy="crypto", at="2026-10-01 10:00:00")
 
-    dm.init_db(db)
+    sw.init_db(db)
 
     assert sorted(t["token_id"] for t in Ledger(db).transactions()) == ["yes1", "yes9"]
 
 
 def test_fresh_database_backfills_nothing(db):
-    dm.init_db(db)
-    dm.init_db(db)
+    sw.init_db(db)
+    sw.init_db(db)
 
     assert Ledger(db).transactions() == []
 

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs both processes in one container: the trading engine (headless,
 # run_engine.py) and the Streamlit dashboard, sharing state only through
-# trades.db (WAL mode — see ui/data_manager.py). No supervisor daemon: this
+# trades.db (WAL mode — see store/writer.py). No supervisor daemon: this
 # script is the whole of it.
 #
 # The engine runs in the background; Streamlit is the foreground process so

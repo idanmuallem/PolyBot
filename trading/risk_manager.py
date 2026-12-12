@@ -2,7 +2,7 @@ import time
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from ui import data_manager
+from store import writer as store_writer
 
 from brains.pricing_engine import PricingEngine
 from trading import sell_orders
@@ -79,7 +79,7 @@ class PortfolioManager:
                 cash = self.executor.get_balance()
                 positions_value = sum(float(getattr(p, "value", 0.0) or 0.0) for p in positions)
                 if self.db_path:
-                    data_manager.insert_paper_snapshot(self.db_path, cash, positions_value)
+                    store_writer.insert_paper_snapshot(self.db_path, cash, positions_value)
                 self._last_snapshot_at = now
 
     @staticmethod

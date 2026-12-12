@@ -16,13 +16,13 @@ PolyBot is an autonomous quantitative trading bot for Polymarket crypto markets,
 
 Flow: `CryptoHunter` (`hunters/`) -> [Arbitrage Hunter = `trading/strategies/event_sum.py`, disabled] -> Brain (`brains/`: `crypto.py` raw p, `base.py` entry calibration) -> `TradeExecutor` (`trading/executor.py`) -> `PortfolioManager` (`trading/risk_manager.py`: take-profit, stop-loss, Wang-edge decay).
 
-- `run_engine.py`: headless engine process. `ui/dashboard.py`: Streamlit process. They share state only through `trades.db` in WAL mode (`ui/data_manager.py`). No IPC. `config/Docker/entrypoint.sh` starts both; a crashed engine stays dead until the container restarts, by design.
+- `run_engine.py`: headless engine process. `ui/dashboard.py`: Streamlit process. They share state only through `trades.db` in WAL mode (`store/writer.py`, `store/reader.py`). No IPC. `config/Docker/entrypoint.sh` starts both; a crashed engine stays dead until the container restarts, by design.
 - `trading/decision_pipeline.py`: `SequentialTradingPipeline` (hunt, evaluate, risk-check, execute). It builds `Account` (cash, drawdown breaker, daily budget) and shares one `Gate` (`trading/gate.py`) with the portfolio manager.
 - `trading/venue.py` defines the `Venue` protocol; `paper_venue.py` (Dry run), `clob_venue.py` (Live run), `fake_venue.py` (tests). `trading/ledger.py` records trades and positions.
 - `core/wallet_context.py`: `WalletContext` bundles one wallet's config, `DataBridge`, `db_path` and runtime components. `core/wallet_manager.py:build_wallet_runtime()` wires them. Components take dependencies through `__init__`; add no module-level globals or singletons.
 - Two clocks. Day clock: `SequentialTradingPipeline(clock=...)` is injectable and drives `Account.daily_reset` (UTC budget day) and Ledger timestamps. Cooldown clock: `Gate` calls `datetime.now(timezone.utc)` directly for the post-exit cooldown, so tests cannot move it. Inject any new time logic through the pipeline clock.
 - `core/runtime_env.py`: config resolution shared by engine and dashboard. `core/models.py`: dataclasses and `PRICE_FLOOR`/`PRICE_CEILING`.
-- `config/ci/`: post-deploy check scripts. `scripts/`: analysis and backtests. `scripts/loop/`: agentic-loop helpers. `docs/reports/`: findings.
+- `config/ci/`: post-deploy check scripts. `scripts/`: analysis and backtests. `scripts/loop/`: agentic-loop helpers.
 
 ## Commands
 
@@ -56,7 +56,7 @@ Only what the repo confirms:
 
 ## Known defects (do not silently "fix" these)
 
-- `ENTRY_K=0.4` is a conservative placeholder, not a fitted value. Raise it only on forward dry-run evidence (`scripts/forward_calibration.py`, `docs/reports/A1_TRADE_RATE_FINDINGS.md`).
+- `ENTRY_K=0.4` is a conservative placeholder, not a fitted value. Raise it only on forward dry-run evidence (`scripts/forward_calibration.py`, `scripts/trade_rate_check.py`).
 - Crypto markets whose resolution text is not recognized as touch-style, and TTE under 1 day, still use terminal Black-Scholes (`brains/crypto.py`). The fallback is deliberate.
 
 ## Workflow

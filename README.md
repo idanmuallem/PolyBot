@@ -137,68 +137,65 @@ flowchart TD
 
 ## Project Structure
 
+Flow: `hunters/` -> `brains/` -> `trading/` (executor, venue, ledger, risk). The engine (`run_engine.py`) and the dashboard (`ui/dashboard.py`) are separate processes that share state only through `trades.db` (SQLite, WAL mode). Vocabulary is in `GLOSSARY.md`; the per-module architecture map is in `CLAUDE.md`.
+
 ```
 PolyBot/
-│
-├── brains/                     # Fair-value pricing models
-│   ├── base.py                 # BaseBrain: entry-side Wang Transform → blend, EV, Kelly sizing
-│   ├── crypto.py               # HybridCryptoBrain: Black-Scholes → raw probability
-│   ├── economy.py              # EconomyBrain: normal distribution on macro indicators
-│   └── pricing_engine.py       # PricingEngine: hierarchical Wang Transform (exit-side decay check only)
-│
+├── run_engine.py               # Headless engine process (the dashboard is a separate process)
+├── brains/                     # Fair-value pricing
+│   ├── base.py                 # BaseBrain: market-anchored entry calibration (ENTRY_K), EV
+│   ├── crypto.py               # HybridCryptoBrain: Black-Scholes / first-passage -> raw probability
+│   ├── economy.py              # EconomyBrain: example of adding a topic (never instantiated)
+│   └── pricing_engine.py       # PricingEngine: Wang edge-decay (exit side only) + market-anchored shrink
 ├── core/                       # Shared infrastructure
-│   ├── models.py               # MarketData, TradeSignal, Position dataclasses
-│   ├── trading_config.py       # TradingConfig: from_env() (config/.env) or from_file() (wallet config.json)
-│   ├── bridge.py               # DataBridge: per-wallet live state (dashboard <-> engine)
-│   ├── wallet_context.py       # WalletContext: bundles a wallet's config + bridge + db_path
-│   ├── wallet_manager.py       # build_wallet_runtime(): wires one WalletContext's components (used by run_engine.py)
-│   └── polymarket_client.py    # PolymarketClient: Gamma API + CLOB balance fetch (split out of hunters/scanner.py so the dashboard doesn't import ccxt/scipy)
-│
-├── hunters/                    # Market discovery and reference-data fetching
-│   ├── base.py                 # BaseHunter interface + Polymarket pagination logic
-│   ├── crypto.py               # CryptoHunter (CCXT anchor prices)
-│   ├── economy.py              # EconomyHunter (FRED API)
-│   ├── parsers.py              # Strike extraction utilities
-│   └── clients/                # API clients (CCXT, FRED)
-│       ├── ccxt_client.py      # CCXTDataClient: spot price, realized vol, funding rate, order book
-│       └── fred.py
-│
-├── trading/                    # Execution pipeline and risk management
-│   ├── decision_pipeline.py    # SequentialTradingPipeline + run_market_monitor()
-│   ├── executor.py             # TradeExecutor: dry/paper/live order submission
-│   ├── account.py              # Account: cash, equity, drawdown breaker, daily spend/trade limits, max-bet cap
-│   ├── kelly.py                # Kelly bet-size formula
-│   ├── risk_manager.py         # PortfolioManager: take-profit, stop-loss, drawdown circuit breaker
-│   ├── correlation.py          # CorrelationTracker: category/symbol correlation between open positions
-│   └── strategies/             # Constraint-based ("arbitrage") strategies — no brain/probability needed
-│       ├── base.py             # Strategy interface, StrategySignal
-│       └── event_sum.py        # EventSumStrategy: intra-event outcome-sum mispricing
-│
+│   ├── models.py               # Dataclasses, PRICE_FLOOR / PRICE_CEILING
+│   ├── trading_config.py       # TradingConfig, TRADING_MODE
+│   ├── runtime_env.py          # Config resolution shared by engine and dashboard
+│   ├── wallet_context.py       # WalletContext: one wallet's config + bridge + db_path
+│   ├── wallet_manager.py       # build_wallet_runtime(): wires a WalletContext's components
+│   ├── bridge.py               # DataBridge: per-wallet live state
+│   ├── fees.py                 # Fee model
+│   └── polymarket_client.py    # PolymarketClient: Gamma API + CLOB balance
+├── hunters/                    # Market discovery
+│   ├── base.py                 # BaseHunter + Gamma pagination
+│   ├── scanner.py              # PolymarketScannerHunter
+│   ├── crypto.py               # CryptoHunter (active)
+│   ├── economy.py              # EconomyHunter (example, never instantiated)
+│   ├── parsers.py              # Strike / resolution-text parsing
+│   └── clients/                # CCXT and FRED clients
+├── trading/                    # Execution and risk
+│   ├── decision_pipeline.py    # SequentialTradingPipeline (hunt, evaluate, risk-check, execute)
+│   ├── end_of_tick.py          # End-of-tick step: settle resting entries, reconcile, publish status
+│   ├── account.py              # Cash, drawdown breaker, daily budget
+│   ├── gate.py                 # Entry/exit gate shared with the portfolio manager
+│   ├── executor.py             # TradeExecutor
+│   ├── venue.py                # Venue protocol
+│   ├── paper_venue.py          # Dry run venue
+│   ├── clob_venue.py           # Live run venue (CLOB + Data API)
+│   ├── fake_venue.py           # Test venue
+│   ├── ledger.py               # Trades and positions record
+│   ├── ledger_backfill.py      # Backfills the ledger from venue history
+│   ├── sell_orders.py          # Fill-and-kill sell pricing
+│   ├── risk_manager.py         # PortfolioManager: take-profit, stop-loss, edge decay
+│   ├── kelly.py                # Kelly sizing
+│   ├── correlation.py          # Correlation between open positions
+│   └── strategies/             # Arbitrage strategies (disabled in the deployed env)
+├── store/                      # trades.db access shared by engine and dashboard
+│   ├── writer.py               # Schema init and engine writes
+│   ├── reader.py               # Dashboard and CI queries
+│   └── db.py                   # Connection helper
 ├── ui/                         # Streamlit dashboard
-│   ├── dashboard.py            # Main app: engine startup, layout, live refresh
-│   ├── data_manager.py         # SQLite schema, trade/event logging, stats queries
-│   └── components.py           # Equity curve, EV chart, correlation matrix, positions table
-│
-├── tests/
-│   ├── unit/                   # Per-module unit tests
-│   ├── integration/            # Multi-component integration tests
-│   ├── e2e/                    # Full dry-run pipeline end-to-end tests
-│   └── conftest.py             # Pytest fixtures
-│
+│   ├── dashboard.py            # Layout and live refresh
+│   └── components.py           # Charts and tables
+├── scripts/                    # Analysis and backtests; loop/ holds the agentic-loop helpers
 ├── config/
-│   ├── .env                    # Deployment credentials and runtime settings
-│   ├── requirements.txt        # Runtime dependencies (installed in the image)
-│   ├── requirements-dev.txt    # Runtime + test dependencies (local dev and CI)
-│   └── Docker/
-│       ├── Dockerfile
-│       └── docker-compose.yml
-│
-├── .github/
-│   └── workflows/
-│       ├── deploy.yml          # Build → ECR push → EC2 deploy on push to main
-│       └── claude.yml          # Claude Code bot for PR/issue automation
-│
-└── pytest.ini
+│   ├── Docker/                 # Dockerfile, compose, entrypoint
+│   ├── ci/                     # Post-deploy check scripts
+│   └── requirements*.txt
+├── data/                       # Backtest dataset
+├── docs/                       # agents/ (tracker conventions), images/
+├── tests/                      # unit/, integration/, e2e/, plus tick and venue harnesses
+└── .github/workflows/          # deploy.yml, meta-harness.yml, claude.yml
 ```
 
 ---
@@ -226,19 +223,16 @@ A separate, model-free path runs alongside the hunters: **strategies** (`trading
 
 Each discovered market is passed to the matching `Brain`, which produces a **raw probability** the market resolves YES from the anchor value and a domain-specific statistical model:
 
-- **Crypto**: routes per-market on resolution type (`classify_resolution_type` in `brains/crypto.py`, parsed from the market's own resolution-criteria text). Touch-resolving markets (any 1-minute candle crossing the strike before the deadline — currently 100% of live-traded crypto markets) use a first-passage/barrier probability formula; markets of unknown or expiry-only type fall back to the original Black-Scholes terminal-probability model (correct for that case). The touch-resolution router replaced a period where Black-Scholes terminal probability was used for all TTEs, which caused severe underconfidence specifically in the 10-50% predicted range the live strategy trades — see `docs/reports/PHASE1_FINDINGS.md`. Uses per-asset implied volatility (BTC 50%, ETH 70%, SOL 90%).
+- **Crypto**: routes per-market on resolution type (`classify_resolution_type` in `brains/crypto.py`, parsed from the market's own resolution-criteria text). Touch-resolving markets (any 1-minute candle crossing the strike before the deadline — currently 100% of live-traded crypto markets) use a first-passage/barrier probability formula; markets of unknown or expiry-only type fall back to the original Black-Scholes terminal-probability model (correct for that case). The touch-resolution router replaced a period where Black-Scholes terminal probability was used for all TTEs, which caused severe underconfidence specifically in the 10-50% predicted range the live strategy trades. Uses per-asset implied volatility (BTC 50%, ETH 70%, SOL 90%).
 - **Economy**: Normal distribution around the current macro reading with historical volatility.
 
 These raw models are often overconfident — near-certain probabilities on deep in-the-money markets that don't survive contact with the live market price. `BaseBrain.evaluate()` (`brains/base.py`) calibrates every raw probability against the market in a single step before computing EV:
 
 **Market-anchored trust blend** (`ENTRY_K`, default `0.4`) — interpolates between the market price and the brain's raw probability in log-odds space: `post = sigmoid(logit(market) + ENTRY_K * (logit(brain) - logit(market)))`. `ENTRY_K` is a trust dial in `[0,1]`: `0` defers fully to the market (the brain is ignored), `1` trusts the brain fully, and in between trusts that fraction of the brain's divergence from the market. When the brain agrees with the market, `post == market` — so the model only moves the price when it genuinely disagrees, and never manufactures edge from nothing.
 
-This is the third entry-side design, and each change fixed a concrete defect in the last:
-- the original **Wang Transform** (`Φ(Φ⁻¹(p) + λ)`, `WANG_LAMBDA=-0.75`) had a crossover bug that pushed the real output range *away* from 0.5 (`docs/reports/PHASE1_FINDINGS.md`);
-- a **shrink-toward-0.5 + separate market blend** fixed monotonicity but manufactured a spurious YES edge on cheap markets even when the brain agreed with the market — on a market priced 0.10 with the brain also at 0.10, it produced a +60% YES EV out of nothing (`docs/reports/A1_TRADE_RATE_FINDINGS.md`);
-- the current **market-anchored** form eliminates that by anchoring on the market instead of 0.5.
+Design history: this is the third entry-side design, and each change fixed a concrete defect in the last. The original flat probit Wang shift (`WANG_LAMBDA=-0.75`) had a crossover bug that pushed the real output range *away* from 0.5. A shrink toward 0.5 plus a separate market blend fixed monotonicity but manufactured a spurious YES edge on cheap markets even when the brain agreed with the market (market at 0.10, brain at 0.10, yet +60% YES EV out of nothing). The market-anchored form eliminates that by anchoring on the market instead of 0.5. The two retired functions were deleted.
 
-The default `ENTRY_K=0.4` is a **conservative, market-leaning starting value**, not a fitted one: two analyses (`docs/reports/PHASE1_FINDINGS.md`, `docs/reports/A1_TRADE_RATE_FINDINGS.md`) found the brain's divergence from the market carries no usable signal yet in the traded range, so the model should only lightly influence price until forward dry-run data (`scripts/forward_calibration.py`) earns more trust. Raise it toward 1.0 only on that evidence.
+The default `ENTRY_K=0.4` is a **conservative, market-leaning starting value**, not a fitted one: two analyses (a historical backtest and `scripts/trade_rate_check.py`) found the brain's divergence from the market carries no usable signal yet in the traded range, so the model should only lightly influence price until forward dry-run data (`scripts/forward_calibration.py`) earns more trust. Raise it toward 1.0 only on that evidence.
 
 `ENTRY_K=1.0` reproduces the brain's raw probability exactly (`PRICING_MODE=legacy` does the same at the pipeline level, for A/B comparison). `MODEL_WEIGHT` is **deprecated** — it is subsumed by `ENTRY_K` and no longer affects pricing; `from_env()` warns if it is still set.
 
@@ -368,10 +362,10 @@ MIN_TTE_MINUTES=60
 MAX_TTE_DAYS=180
 
 # Entry-side calibration (see BaseBrain.evaluate() in brains/base.py):
-# logit shrink -> market blending, applied to every brain's raw
+# market-anchored blend (ENTRY_K), applied to every brain's raw
 # probability before EV is computed.
 PRICING_MODE=wang            # "wang" or "legacy" (legacy = brain's raw probability, no calibration)
-ENTRY_K=0.4                  # trust dial [0,1]; 0 = market only, 1 = brain only. Conservative default, not fitted - see docs/reports/A1_TRADE_RATE_FINDINGS.md
+ENTRY_K=0.4                  # trust dial [0,1]; 0 = market only, 1 = brain only. Conservative default, not fitted
 # MODEL_WEIGHT is deprecated (subsumed by ENTRY_K); remove it from your .env
 
 # Exit-side pricing (see PricingEngine in brains/pricing_engine.py, used only
@@ -596,7 +590,7 @@ Required GitHub secrets: `AWS_ROLE_ARN`, ECR repository URL, EC2 instance ID.
 | `TRADES_DB_PATH` | `/app/trades.db` | SQLite database path (single-wallet mode). Also derives the paper trading data directory as `<parent of this path>/paper_trading` (e.g. `/app/paper_trading`) — must line up with whatever host directory is volume-mounted to that container path, or paper positions/balance/token map won't survive a redeploy |
 | `WALLET_CONFIG_PATH` | — | Path to a wallet `config.json`; if set, overrides `.env`-based config for that wallet |
 | `PRICING_MODE` | `wang` | `wang` (calibrated fair value) or `legacy` (brain's raw probability, no calibration) |
-| `ENTRY_K` | `0.4` | Entry-side trust dial (`BaseBrain.evaluate()`), `[0,1]`; `0` = defer to market, `1` = trust brain fully. Market-anchored interpolation; conservative default, not fitted — see `docs/reports/A1_TRADE_RATE_FINDINGS.md` |
+| `ENTRY_K` | `0.4` | Entry-side trust dial (`BaseBrain.evaluate()`), `[0,1]`; `0` = defer to market, `1` = trust brain fully. Market-anchored interpolation; conservative default, not fitted |
 | `MODEL_WEIGHT` | _(deprecated)_ | Subsumed by `ENTRY_K` under the market-anchored design; no longer affects pricing. `from_env()` warns if set. |
 | `WANG_BASE_LAMBDA` | `0.183` | Exit-side hierarchical Wang Transform base risk-premium (`PricingEngine`, position-decay check only) |
 | `WANG_MIN_EDGE` | `0.05` | Minimum \|Wang edge\| (probability points) for the exit-side decay check |
