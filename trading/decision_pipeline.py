@@ -11,7 +11,7 @@ import asyncio
 import math
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Optional
 
 from brains import get_brain_for_asset_type
@@ -22,12 +22,12 @@ from core.wallet_context import WalletContext
 from core.polymarket_client import PolymarketClient
 from trading import sell_orders
 from trading.account import Account, Refused
+from trading.end_of_tick import EndOfTick
 from trading.gate import Skip
 from trading.kelly import kelly_bet_size
 from trading.strategies import EventSumStrategy, Strategy
 from trading.venue import (
-    SHARE_TOLERANCE, LimitOrder, MarketRef, PositionsUnavailable, most_fee_on_buy, order_is_done,
-    whole_cent_shares,
+    MarketRef, PositionsUnavailable, most_fee_on_buy, whole_cent_shares,
 )
 from ui import data_manager
 
@@ -73,7 +73,7 @@ class CandidateTrade:
     correlation_exposure: float = 0.0  # avg correlation with the currently open book (see trading/correlation.py)
     # Entry-snapshot inputs, logged so forward calibration (see
     # scripts/forward_calibration.py) can bucket resolved trades by moneyness
-    # and horizon the way docs/reports/PHASE1_FINDINGS.md did - these cannot be
+    # and horizon the way the historical backtest did - these cannot be
     # reconstructed after the fact, so capture them at entry time.
     spot: float = 0.0                  # underlying spot price at evaluation
     tte_days: float = 0.0              # time-to-expiry in days at evaluation
@@ -123,9 +123,6 @@ class SequentialTradingPipeline:
         self.venues = dict(getattr(ctx, "venues", None) or {})
         self.venues.setdefault(self.venue.name, self.venue)
         self._refused_mode: str | None = None
-        self._last_resolve_check_at = 0.0
-        self._last_drift = None  # last logged Venue/Ledger drift (see _reconcile())
-        self._positions_unavailable = False  # outage logged (see _reconcile())
         # Typed trade record (trading/ledger.py). The engine is its only
         # writer; None (e.g. a bare test context) means not recording.
         self.ledger = getattr(ctx, "ledger", None)
@@ -172,6 +169,11 @@ class SequentialTradingPipeline:
         ctx.account = self.account
         self.portfolio_manager.account = self.account
         self.portfolio_manager.clock = self.clock
+
+        self.end_of_tick = EndOfTick(
+            executor=self.executor, ledger=self.ledger, bridge=self.bridge, db_path=self.db_path,
+            active_venue=lambda: self.venue, clock=self.clock, log_func=log_func,
+        )
 
         self._sync_account()
         if float(getattr(self.bridge, "starting_balance", 0.0) or 0.0) <= 0.0:
@@ -1029,220 +1031,6 @@ class SequentialTradingPipeline:
             at=self._stamp(),
         )
 
-    def _resolve_closed_markets(self) -> None:
-        """Every 15 minutes, settle closed markets on every Venue this wallet
-        holds (paper positions keep resolving while trading live), recording
-        each settlement in the Ledger under that Venue's name.
-
-        NOT asyncio.to_thread: PaperVenue's pm_trader sqlite3 connection is
-        bound to the thread that first used it -- this loop's thread (see
-        trading/paper_venue.py). to_thread hands the call to a worker thread,
-        which sqlite3 refuses, failing every resolution (28c7637). The
-        blocking network calls this makes are accepted the same way other
-        blocking calls are in this sequential loop.
-
-        resolve_arbitrage=config.enable_arbitrage: the ENABLE_ARBITRAGE kill
-        switch also covers this cleanup path, not just new-trade entry.
-        """
-        now = time.time()
-        if now - self._last_resolve_check_at < 900.0:
-            return
-        self._last_resolve_check_at = now
-        for venue in self.venues.values():
-            try:
-                venue.resolve_closed_markets(
-                    resolve_arbitrage=self.config.enable_arbitrage,
-                    log_func=self.log_func,
-                    on_resolved=lambda resolved, name=venue.name: self._record_resolution(resolved, name),
-                )
-            except Exception as e:
-                self.log_func("RESOLVE-ERROR", "Engine", venue.name, {"venue": venue.name, "error": str(e)})
-
-    def _reconcile(self) -> None:
-        """Compare the active Venue's holdings (authoritative for share
-        quantities) with the Ledger's open positions on that venue, and log
-        drift: tokens only one side holds, and share-count mismatches.
-
-        Detection only; nothing is corrected. A drift is logged
-        (RECONCILE-DRIFT) when it first appears or changes, and its
-        clearing is logged (RECONCILE-OK), so an unchanged drift doesn't
-        flood the event log every tick.
-
-        While the Venue can't read its positions (PositionsUnavailable)
-        the tick's reconcile is skipped, unfilled entries included: an
-        outage is not absence. It is logged once per outage
-        (RECONCILE-UNAVAILABLE).
-        """
-        if self.ledger is None or self.venue is None:
-            return
-        try:
-            venue_shares: dict = {}
-            for p in self.venue.open_positions():
-                token = str(getattr(p, "token_id", "") or "")
-                venue_shares[token] = venue_shares.get(token, 0.0) + float(getattr(p, "shares", 0.0) or 0.0)
-            ledger_shares = {h.token_id: float(h.shares) for h in self.ledger.open_positions(venue=self.venue.name)}
-        except PositionsUnavailable as exc:
-            if not self._positions_unavailable:
-                self.log_func("RECONCILE-UNAVAILABLE", "Pipeline", self.venue.name, {
-                    "venue": self.venue.name, "reason": "positions_unavailable", "error": str(exc),
-                })
-            self._positions_unavailable = True
-            return
-        except Exception as exc:
-            self.log_func("SYNC-WARN", "Pipeline", "reconcile", {"reason": "reconcile_failed", "error": str(exc)})
-            return
-        self._positions_unavailable = False
-
-        # An unread sell order accounts for the difference until it is read.
-        selling = {o.token_id for o in self.ledger.sell_orders(venue=self.venue.name)}
-
-        if self._settle_resting_entries():
-            ledger_shares = {h.token_id: float(h.shares) for h in self.ledger.open_positions(venue=self.venue.name)}
-
-        venue_only = {t: n for t, n in venue_shares.items() if t not in ledger_shares and n > 0}
-        ledger_only = {t: n for t, n in ledger_shares.items() if t not in venue_shares}
-        mismatch = {
-            t: {"venue": venue_shares[t], "ledger": n}
-            for t, n in ledger_shares.items()
-            if t in venue_shares and abs(venue_shares[t] - n) > SHARE_TOLERANCE
-        }
-        drift = {
-            kind: {t: v for t, v in found.items() if t not in selling}
-            for kind, found in (
-                ("venue_only", venue_only), ("ledger_only", ledger_only), ("share_mismatch", mismatch),
-            )
-        }
-        signature = (self.venue.name, repr(sorted((k, repr(sorted(v.items()))) for k, v in drift.items())))
-        previous = self._last_drift
-        if any(drift.values()):
-            if signature != previous:
-                self.log_func("RECONCILE-DRIFT", "Pipeline", self.venue.name, {"venue": self.venue.name, **drift})
-            self._last_drift = signature
-        elif previous is not None:
-            self.log_func("RECONCILE-OK", "Pipeline", self.venue.name, {"venue": self.venue.name})
-            self._last_drift = None
-
-    # How long a resting entry order may rest before the engine cancels it
-    # and keeps whatever filled.
-    _UNFILLED_GRACE = timedelta(minutes=5)
-
-    def _settle_resting_entries(self) -> bool:
-        """Settle the active Venue's entries whose order rests on the book
-        (Ledger holdings with an order id: a live buy is a GTC limit order,
-        accepted but not known to be filled) once the grace period is over.
-        An arbitrage leg left unsettled gets no grace period: its order was
-        never meant to keep resting.
-
-        The order is cancelled first, then polled for what filled:
-          nothing -> closed as unfilled (RECONCILE-UNFILLED, no P&L)
-          part    -> kept at the filled shares (RECONCILE-PARTIAL)
-          all     -> kept as recorded
-        A cancel that fails, or a fill that can't be read, keeps the entry
-        as it is; it is tried again next tick. The order id is in the
-        Ledger, so entries opened before a restart are settled too. Only
-        holdings on the active Venue are looked at, so a holding of the same
-        token on another Venue is never touched. True if any holding changed.
-        """
-        now = self.clock()
-        venue = self.venue
-        changed = False
-        for h in self.ledger.open_positions(venue=venue.name):
-            if not h.order_id:
-                continue
-            if h.strategy != "arbitrage":
-                opened = _parse_utc(h.opened_at)
-                if opened is None or now - opened < self._UNFILLED_GRACE:
-                    continue
-            try:
-                outcome = self._settle_resting_entry(venue, h)
-            except Exception as exc:
-                self.log_func("SYNC-WARN", "Pipeline", h.token_id, {
-                    "reason": "resting_entry_settle_failed", "order_id": h.order_id, "error": str(exc),
-                })
-                continue
-            changed = changed or outcome in ("unfilled", "partial")
-        return changed
-
-    def _settle_resting_entry(self, venue, h) -> Optional[str]:
-        order = LimitOrder(id=h.order_id, token_id=h.token_id)
-        reason = "unsettled_arbitrage_leg" if h.strategy == "arbitrage" else "resting_entry_timeout"
-        cancel_rows = lambda level, asset_type, token_id, payload: self.log_func(  # noqa: E731
-            level, asset_type, token_id, {"reason": reason, **payload},
-        )
-        # An acknowledged cancel isn't repeated: the venue would answer that
-        # there is nothing left to cancel.
-        cancelled = h.order_cancelled or venue.cancel_limit_order(order, log_func=cancel_rows)
-        filled = venue.poll_limit_orders([order]).get(order.id)
-        if filled is None:
-            return None  # fill unknown: keep, try again next tick
-        filled = float(filled)
-        ordered = self.ledger.ordered_shares(h.token_id, venue.name)
-        if not order_is_done(venue, cancelled, filled, ordered):
-            return None  # still resting, may fill more: keep, try again next tick
-        fully = filled >= ordered - SHARE_TOLERANCE
-        outcome = self.ledger.settle_entry_order(
-            token_id=h.token_id, venue=venue.name, filled_shares=ordered if fully else filled,
-            at=self._stamp(),
-        )
-        if outcome == "unfilled":
-            self.log_func("RECONCILE-UNFILLED", "Pipeline", h.token_id, {
-                "venue": venue.name, "order_id": h.order_id, "shares": h.shares,
-                "entry_price": h.entry_price, "opened_at": h.opened_at,
-                "reason": "entry order cancelled with nothing filled",
-            })
-        elif outcome == "partial":
-            self.log_func("RECONCILE-PARTIAL", "Pipeline", h.token_id, {
-                "venue": venue.name, "order_id": h.order_id, "ordered_shares": ordered,
-                "filled_shares": filled, "entry_price": h.entry_price,
-                "reason": "entry order cancelled part filled",
-            })
-        return outcome
-
-    def _settle_unread_sells(self) -> None:
-        """Read every sell order whose fill is unknown (trading/sell_orders.py),
-        on every Venue: switching mode must not leave one unfollowed. What sold
-        is recorded and logged as the exit it came from; the position is
-        managed again from this tick."""
-        if self.ledger is None:
-            return
-        for venue in self.venues.values():
-            for order in self.ledger.sell_orders(venue=venue.name):
-                try:
-                    sold = sell_orders.settle(venue, self.ledger, order, at=self._stamp())
-                except Exception as exc:
-                    self.log_func("SYNC-WARN", "Pipeline", order.token_id, {
-                        "reason": "unread_sell_settle_failed", "order_id": order.order_id, "error": str(exc),
-                    })
-                    continue
-                if sold is None:
-                    continue
-                self.log_func(order.reason, "Portfolio", order.token_id, {
-                    "venue": venue.name, "order_id": order.order_id, "ordered_shares": order.shares,
-                    "shares": sold, "price": order.price, "initial_price": order.entry_price,
-                    "sold": sold > 0,
-                })
-                # Nothing sold isn't a failed attempt: the venue took the order,
-                # so the market is still there. Arbitrage sell-backs don't go
-                # through the Gate.
-                if sold > 0 and not order.reason.startswith("ARBITRAGE-"):
-                    self.gate.record_exit_attempt({"token_id": order.token_id}, sold=True, reason=order.reason)
-
-    def _record_resolution(self, resolved: dict, venue: str) -> None:
-        """Record one market resolution reported by *venue* (see
-        Venue.resolve_closed_markets(on_resolved=...)) in the Ledger."""
-        if self.ledger is None:
-            return
-        self.ledger.record_resolution(
-            token_id=resolved["token_id"],
-            shares=float(resolved["shares"]),
-            payout_price=float(resolved["payout_price"]),
-            venue=venue,
-            entry_price=resolved.get("entry_price"),
-            side=resolved.get("side"),
-            market_name=resolved.get("market_name"),
-            at=self._stamp(),
-        )
-
     def _stamp(self) -> str:
         """The pipeline's clock as a Ledger time, so recorded entries fall
         on the same budget day the Account reads them back for."""
@@ -1307,42 +1095,20 @@ class SequentialTradingPipeline:
             await self.tick()
 
     async def tick(self):
-        """One engine loop iteration: mode switch, resolution, sync, exits,
-        Venue/Ledger reconcile, status flush, then new entries (unless
-        paused)."""
+        """One engine loop iteration: mode switch, sync, resolution and exits
+        (PortfolioManager), the end-of-tick step (settle, reconcile, publish
+        status), then new entries (unless paused)."""
         if self.account.daily_reset(self.clock()):
             self._exhausted_arb_groups.clear()
 
         self._apply_mode_request()
-        self._resolve_closed_markets()
 
         self._sync_account()
-        self._settle_unread_sells()
         self.portfolio_manager.manage_portfolio(self.log_func)  # exits always run, even while paused
         self._sync_account()
         account = self.account.snapshot()
-        self._reconcile()
 
-        # Flush this tick's live state to the DB for the dashboard
-        # process to read — every iteration, unconditionally, before any
-        # of the early returns below, so it doesn't skip ticks where
-        # hunting finds nothing or a candidate gets rejected (the common
-        # case). See ui/data_manager.py's engine_status/open_positions
-        # tables and run_engine.py.
-        data_manager.write_engine_status(
-            db_path=self.db_path,
-            balance=account.cash,
-            starting_balance=float(self.bridge.starting_balance),
-            position_value=account.open_position_value,
-            unrealized_pnl=account.unrealized_pnl,
-            watch_only=account.watch_only,
-            venue=self.venue.name,
-        )
-        data_manager.write_open_positions(
-            db_path=self.db_path,
-            positions=list(getattr(self.bridge, "current_portfolio", None) or []),
-            position_analytics=dict(getattr(self.bridge, "position_analytics", None) or {}),
-        )
+        self.end_of_tick.run(account)  # every tick, before any early return
 
         if account.drawdown_paused:
             return  # circuit breaker: skip new-entry scanning/execution below

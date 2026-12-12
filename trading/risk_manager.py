@@ -13,7 +13,7 @@ from trading.venue import PositionsUnavailable
 
 class PortfolioManager:
     def __init__(self, bridge, executor, config, hunter=None, db_path: Optional[str] = None, ledger=None,
-                 gate=None, account=None):
+                 gate=None, account=None, venues=None):
         self.bridge = bridge
         self.executor = executor
         self.hunter = hunter
@@ -27,6 +27,11 @@ class PortfolioManager:
         # here never adjust cash themselves; free_up_capital re-reads it
         # after each sale. None (a bare test context) reads the Venue.
         self.account = account
+        # Every Venue this wallet can trade on, by name; closed markets and
+        # unread sells are settled on all of them. None: the executor's
+        # active Venue only.
+        self.venues = venues
+        self._last_resolve_check_at = 0.0
         self.take_profit_pct = float(config.take_profit_pct)
         self.stop_loss_pct = float(config.stop_loss_pct)
         self.min_hold_ev = float(config.min_hold_ev)
@@ -481,7 +486,93 @@ class PortfolioManager:
             ),
         }
 
+    def _venues(self) -> dict:
+        if self.venues:
+            return self.venues
+        venue = self.executor.venue
+        return {venue.name: venue}
+
+    def _stamp(self) -> str:
+        """The injected clock as a Ledger time (UTC)."""
+        return self.clock().astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+    def _resolve_closed_markets(self, log_func) -> None:
+        """Every 15 minutes, settle closed markets on every Venue this wallet
+        holds (paper positions keep resolving while trading live), recording
+        each settlement in the Ledger under that Venue's name.
+
+        NOT asyncio.to_thread: PaperVenue's pm_trader sqlite3 connection is
+        bound to the thread that first used it -- this loop's thread (see
+        trading/paper_venue.py). to_thread hands the call to a worker thread,
+        which sqlite3 refuses, failing every resolution (28c7637). The
+        blocking network calls this makes are accepted the same way other
+        blocking calls are in this sequential loop.
+
+        resolve_arbitrage=config.enable_arbitrage: the ENABLE_ARBITRAGE kill
+        switch also covers this cleanup path, not just new-trade entry.
+        """
+        now = time.time()
+        if now - self._last_resolve_check_at < 900.0:
+            return
+        self._last_resolve_check_at = now
+        for venue in self._venues().values():
+            try:
+                venue.resolve_closed_markets(
+                    resolve_arbitrage=self.enable_arbitrage,
+                    log_func=log_func,
+                    on_resolved=lambda resolved, name=venue.name: self._record_resolution(resolved, name),
+                )
+            except Exception as e:
+                log_func("RESOLVE-ERROR", "Engine", venue.name, {"venue": venue.name, "error": str(e)})
+
+    def _settle_unread_sells(self, log_func) -> None:
+        """Read every sell order whose fill is unknown (trading/sell_orders.py),
+        on every Venue: switching mode must not leave one unfollowed. What sold
+        is recorded and logged as the exit it came from; the position is
+        managed again from this tick."""
+        if self.ledger is None:
+            return
+        for venue in self._venues().values():
+            for order in self.ledger.sell_orders(venue=venue.name):
+                try:
+                    sold = sell_orders.settle(venue, self.ledger, order, at=self._stamp())
+                except Exception as exc:
+                    log_func("SYNC-WARN", "Pipeline", order.token_id, {
+                        "reason": "unread_sell_settle_failed", "order_id": order.order_id, "error": str(exc),
+                    })
+                    continue
+                if sold is None:
+                    continue
+                log_func(order.reason, "Portfolio", order.token_id, {
+                    "venue": venue.name, "order_id": order.order_id, "ordered_shares": order.shares,
+                    "shares": sold, "price": order.price, "initial_price": order.entry_price,
+                    "sold": sold > 0,
+                })
+                # Nothing sold isn't a failed attempt: the venue took the order,
+                # so the market is still there. Arbitrage sell-backs don't go
+                # through the Gate.
+                if sold > 0 and not order.reason.startswith("ARBITRAGE-"):
+                    self.gate.record_exit_attempt({"token_id": order.token_id}, sold=True, reason=order.reason)
+
+    def _record_resolution(self, resolved: dict, venue: str) -> None:
+        """Record one market resolution reported by *venue* (see
+        Venue.resolve_closed_markets(on_resolved=...)) in the Ledger."""
+        if self.ledger is None:
+            return
+        self.ledger.record_resolution(
+            token_id=resolved["token_id"],
+            shares=float(resolved["shares"]),
+            payout_price=float(resolved["payout_price"]),
+            venue=venue,
+            entry_price=resolved.get("entry_price"),
+            side=resolved.get("side"),
+            market_name=resolved.get("market_name"),
+            at=self._stamp(),
+        )
+
     def manage_portfolio(self, log_func):
+        self._resolve_closed_markets(log_func)
+        self._settle_unread_sells(log_func)
         self.refresh_positions()
 
         for position in list(self.bridge.current_portfolio):

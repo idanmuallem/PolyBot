@@ -116,11 +116,11 @@ def make_tick_pipeline(
     def log_func(level, asset_type, token_id, payload):
         rows.append((level, token_id, payload))
 
-    ctx.executor = TradeExecutor(config=config, venue=ctx.venues[active])
+    ctx.executor = TradeExecutor(config=config, venue=ctx.venues[active], ledger=ctx.ledger)
     ctx.scanner = scanner or QuietScanner()
     ctx.portfolio_manager = PortfolioManager(
         bridge=bridge, executor=ctx.executor, config=config,
-        hunter=ctx.scanner, db_path=db_path, ledger=ctx.ledger,
+        hunter=ctx.scanner, db_path=db_path, ledger=ctx.ledger, venues=ctx.venues,
     )
     pipeline = SequentialTradingPipeline(ctx=ctx, log_func=log_func, delay=0.01, clock=clock)
     pipeline.polymarket_client = StaticEvents()

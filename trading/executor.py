@@ -10,12 +10,14 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, Any, Callable, List
 
 from core.models import MarketData, Position, PRICE_FLOOR, PRICE_CEILING
 from core.trading_config import TradingConfig
 from trading.venue import (
-    LimitOrder, MarketRef, SellFill, Venue, normalize_side, order_is_done, side_price, whole_cent_shares,
+    SHARE_TOLERANCE, LimitOrder, MarketRef, SellFill, Venue, normalize_side, order_is_done, side_price,
+    whole_cent_shares,
 )
 
 
@@ -58,8 +60,11 @@ class TradeExecutor:
     with.
     """
 
-    def __init__(self, config: TradingConfig, venue: Venue):
+    def __init__(self, config: TradingConfig, venue: Venue, ledger=None):
         self.config = config
+        # Ledger (trading/ledger.py): the record resting entries are settled
+        # in. None (a bare test context) settles nothing.
+        self.ledger = ledger
         self._active_venue: Callable[[], Venue] = lambda: venue
 
     def trade_on(self, active_venue: Callable[[], Venue]) -> None:
@@ -69,6 +74,83 @@ class TradeExecutor:
     @property
     def venue(self) -> Venue:
         return self._active_venue()
+
+    # How long a resting entry order may rest before the engine cancels it
+    # and keeps whatever filled.
+    _UNFILLED_GRACE = timedelta(minutes=5)
+
+    def settle_resting_entries(self, log_func: Callable, now: datetime) -> bool:
+        """Settle the active Venue's entries whose order rests on the book
+        (Ledger holdings with an order id: a live buy is a GTC limit order,
+        accepted but not known to be filled) once the grace period is over.
+        An arbitrage leg left unsettled gets no grace period: its order was
+        never meant to keep resting.
+
+        The order is cancelled first, then polled for what filled:
+          nothing -> closed as unfilled (RECONCILE-UNFILLED, no P&L)
+          part    -> kept at the filled shares (RECONCILE-PARTIAL)
+          all     -> kept as recorded
+        A cancel that fails, or a fill that can't be read, keeps the entry
+        as it is; it is tried again next tick. The order id is in the
+        Ledger, so entries opened before a restart are settled too. Only
+        holdings on the active Venue are looked at, so a holding of the same
+        token on another Venue is never touched. True if any holding changed.
+        """
+        if self.ledger is None:
+            return False
+        venue = self.venue
+        changed = False
+        for h in self.ledger.open_positions(venue=venue.name):
+            if not h.order_id:
+                continue
+            if h.strategy != "arbitrage":
+                opened = parse_utc(h.opened_at)
+                if opened is None or now - opened < self._UNFILLED_GRACE:
+                    continue
+            try:
+                outcome = self._settle_resting_entry(venue, h, log_func, now)
+            except Exception as exc:
+                log_func("SYNC-WARN", "Pipeline", h.token_id, {
+                    "reason": "resting_entry_settle_failed", "order_id": h.order_id, "error": str(exc),
+                })
+                continue
+            changed = changed or outcome in ("unfilled", "partial")
+        return changed
+
+    def _settle_resting_entry(self, venue, h, log_func, now: datetime) -> Optional[str]:
+        order = LimitOrder(id=h.order_id, token_id=h.token_id)
+        reason = "unsettled_arbitrage_leg" if h.strategy == "arbitrage" else "resting_entry_timeout"
+        cancel_rows = lambda level, asset_type, token_id, payload: log_func(  # noqa: E731
+            level, asset_type, token_id, {"reason": reason, **payload},
+        )
+        # An acknowledged cancel isn't repeated: the venue would answer that
+        # there is nothing left to cancel.
+        cancelled = h.order_cancelled or venue.cancel_limit_order(order, log_func=cancel_rows)
+        filled = venue.poll_limit_orders([order]).get(order.id)
+        if filled is None:
+            return None  # fill unknown: keep, try again next tick
+        filled = float(filled)
+        ordered = self.ledger.ordered_shares(h.token_id, venue.name)
+        if not order_is_done(venue, cancelled, filled, ordered):
+            return None  # still resting, may fill more: keep, try again next tick
+        fully = filled >= ordered - SHARE_TOLERANCE
+        outcome = self.ledger.settle_entry_order(
+            token_id=h.token_id, venue=venue.name, filled_shares=ordered if fully else filled,
+            at=now.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+        )
+        if outcome == "unfilled":
+            log_func("RECONCILE-UNFILLED", "Pipeline", h.token_id, {
+                "venue": venue.name, "order_id": h.order_id, "shares": h.shares,
+                "entry_price": h.entry_price, "opened_at": h.opened_at,
+                "reason": "entry order cancelled with nothing filled",
+            })
+        elif outcome == "partial":
+            log_func("RECONCILE-PARTIAL", "Pipeline", h.token_id, {
+                "venue": venue.name, "order_id": h.order_id, "ordered_shares": ordered,
+                "filled_shares": filled, "entry_price": h.entry_price,
+                "reason": "entry order cancelled part filled",
+            })
+        return outcome
 
     def get_balance(self) -> float:
         """Deployable cash on the active venue."""
@@ -380,3 +462,11 @@ class TradeExecutor:
                 log_func("VALIDATE", "Market", "Unknown", f"Missing {field_name}")
                 return False
         return True
+
+
+def parse_utc(stamp: str) -> Optional[datetime]:
+    """A Ledger time ("YYYY-MM-DD HH:MM:SS", UTC) as an aware datetime."""
+    try:
+        return datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
