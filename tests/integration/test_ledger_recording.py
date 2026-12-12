@@ -37,7 +37,7 @@ def _make_pipeline(db_path, balance=100.0, venue=None):
         trading_mode="dry_run", min_ev=0.30,
         daily_limit_usd=15.0, max_bet_size_usd=3.0,
         max_daily_trades=10, min_trading_balance=1.0,
-        entry_k=1.0, wang_min_edge=0.0,
+        entry_k=1.0,
     )
     ctx = WalletContext(wallet_id="test_wallet", config=config, bridge=bridge, db_path=db_path)
     ctx.ledger = Ledger(db_path)

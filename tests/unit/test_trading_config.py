@@ -1,19 +1,19 @@
-"""Tests for entry_k validation and the deprecated WANG_LAMBDA env-var guard
-(see core/trading_config.py, added with the entry-side Wang redesign)."""
+"""Tests for entry_k validation and the settings that are no longer read
+(see core/trading_config.py)."""
 import logging
 
 import pytest
 
-from core.trading_config import TradingConfig, DEFAULT_ENTRY_K
+from core.trading_config import TradingConfig
 
 
 @pytest.fixture(autouse=True)
 def _hermetic_env(monkeypatch):
     # from_env() calls load_dotenv("config/.env"), which would re-inject a
-    # developer's leftover WANG_LAMBDA and flip the warning
+    # developer's leftover settings and flip the warning
     # assertions below. Each test sets exactly the env it needs.
     monkeypatch.setattr("core.trading_config.load_dotenv", lambda *a, **k: None)
-    for key in ("WANG_LAMBDA", "ENTRY_K", "MODEL_WEIGHT"):
+    for key in ("ENTRY_K", "MODEL_WEIGHT"):
         monkeypatch.delenv(key, raising=False)
 
 
@@ -33,7 +33,7 @@ def test_entry_k_above_one_is_clamped(caplog):
 
 
 def test_entry_k_below_zero_is_clamped(caplog):
-    # The dangerous case: a leftover WANG_LAMBDA=-0.75 mis-mapped onto
+    # The dangerous case: a negative value mis-set onto
     # entry_k. The blend would treat k<=0 as total deference to the market
     # (brain ignored); clamping to 0.0 makes that explicit and logged rather than
     # silent.
@@ -41,37 +41,6 @@ def test_entry_k_below_zero_is_clamped(caplog):
         cfg = TradingConfig(trading_mode="dry_run", entry_k=-0.75)
     assert cfg.entry_k == 0.0
     assert "entry_k" in caplog.text.lower()
-
-
-# ── deprecated WANG_LAMBDA env-var guard (from_env) ─────────────────────────
-
-def test_from_env_warns_on_leftover_wang_lambda(monkeypatch, caplog):
-    monkeypatch.setenv("WANG_LAMBDA", "-0.75")
-    monkeypatch.delenv("ENTRY_K", raising=False)
-    with caplog.at_level(logging.WARNING):
-        cfg = TradingConfig.from_env()
-    # Falls back to the ENTRY_K default, does NOT translate the old value.
-    assert cfg.entry_k == DEFAULT_ENTRY_K
-    assert "WANG_LAMBDA" in caplog.text
-
-
-def test_from_env_prefers_entry_k_and_no_warning(monkeypatch, caplog):
-    monkeypatch.setenv("WANG_LAMBDA", "-0.75")
-    monkeypatch.setenv("ENTRY_K", "0.4")
-    with caplog.at_level(logging.WARNING):
-        cfg = TradingConfig.from_env()
-    assert cfg.entry_k == 0.4
-    # ENTRY_K is set, so the deprecation warning must NOT fire.
-    assert "no longer used" not in caplog.text
-
-
-def test_from_env_no_wang_lambda_no_warning(monkeypatch, caplog):
-    monkeypatch.delenv("WANG_LAMBDA", raising=False)
-    monkeypatch.delenv("ENTRY_K", raising=False)
-    with caplog.at_level(logging.WARNING):
-        cfg = TradingConfig.from_env()
-    assert cfg.entry_k == DEFAULT_ENTRY_K
-    assert "WANG_LAMBDA" not in caplog.text
 
 
 # ── one daily budget, flat stake (#83) ──────────────────────────────────────
@@ -83,6 +52,8 @@ _REMOVED_SETTINGS = {
     "crypto_max_daily_trades": "CRYPTO_MAX_DAILY_TRADES",
     "pricing_mode": "PRICING_MODE",
     "model_weight": "MODEL_WEIGHT",
+    "wang_base_lambda": "WANG_BASE_LAMBDA",
+    "wang_min_edge": "WANG_MIN_EDGE",
 }
 
 

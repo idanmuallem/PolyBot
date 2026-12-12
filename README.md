@@ -48,7 +48,7 @@ PolyBot scans Polymarket's prediction markets for mispriced contracts using real
 
 Captured from the live dashboard running in `TRADING_MODE=dry_run`. Balance, P&L, and position-size figures are redacted (blurred) — everything else (scan log, EV charts, market names, activity breakdown) is the real, unedited UI.
 
-**Hunter** — live scan log with EV/Wang-edge coloring, rejection reasons, and the raw terminal feed:
+**Hunter** — live scan log with EV/edge coloring, rejection reasons, and the raw terminal feed:
 
 ![Hunter view](docs/images/dashboard-hunter.png)
 
@@ -91,7 +91,7 @@ flowchart TD
 
     subgraph PIPE["SequentialTradingPipeline"]
         direction LR
-        H["Hunters<br/>discover"] --> B["Brains<br/>p_true"] --> PE["PricingEngine<br/>Wang edge"] --> R["Risk / Budget<br/>size, drawdown,<br/>correlation, P&amp;L"]
+        H["Hunters<br/>discover"] --> B["Brains<br/>p_true"] --> PE["Market anchor<br/>ENTRY_K"] --> R["Risk / Budget<br/>size, drawdown,<br/>correlation, P&amp;L"]
     end
 
     WC --> PIPE
@@ -112,7 +112,7 @@ flowchart TD
     class DB db
 ```
 
-*Two OS processes (dashboard + engine) share state only through `trades.db` (WAL mode). Strategies run independently of the Hunters → Brains → PricingEngine → Risk/Budget pipeline — no anchor value or brain involved.*
+*Two OS processes (dashboard + engine) share state only through `trades.db` (WAL mode). Strategies run independently of the Hunters → Brains → market anchor → Risk/Budget pipeline — no anchor value or brain involved.*
 
 **Core patterns used:**
 
@@ -121,7 +121,7 @@ flowchart TD
 | Template Method | `BaseBrain.evaluate()` orchestrates; subclasses override `_calculate_probability()` |
 | Strategy | `BaseHunter` interface; `CryptoHunter` is the only hunter wired into the default `PolymarketScannerHunter` — `EconomyHunter` implements the same interface as a minimal example but isn't instantiated anywhere in production (see "Adding a topic" below). |
 | Constructor DI | `WalletContext` bundles a wallet's config/state/db_path; most components take their dependencies through `__init__` rather than reading globals |
-| Sequential Pipeline | Hunt → Evaluate (Brain + PricingEngine) → Risk-check → Execute in `SequentialTradingPipeline` |
+| Sequential Pipeline | Hunt → Evaluate (Brain + market anchor) → Risk-check → Execute in `SequentialTradingPipeline` |
 | Factory | `get_brain_for_asset_type()` returns the right pricing model by asset class |
 
 `DataBridge` is no longer a process-wide singleton — it's instantiated per wallet (`DataBridge(wallet_id=...)`) and reached through `WalletContext.bridge`. `core/bridge.py` keeps a `@st.cache_resource`-backed `get_bridge()` only as a backward-compatible singleton for the single-wallet dashboard.
@@ -139,7 +139,7 @@ PolyBot/
 │   ├── base.py                 # BaseBrain: market-anchored entry calibration (ENTRY_K), EV
 │   ├── crypto.py               # HybridCryptoBrain: Black-Scholes / first-passage -> raw probability
 │   ├── economy.py              # EconomyBrain: example of adding a topic (never instantiated)
-│   └── pricing_engine.py       # PricingEngine: Wang edge-decay (exit side only) + market-anchored shrink
+│   └── pricing_engine.py       # market-anchored shrink (entry side, ENTRY_K)
 ├── core/                       # Shared infrastructure
 │   ├── models.py               # Dataclasses, PRICE_FLOOR / PRICE_CEILING
 │   ├── trading_config.py       # TradingConfig, TRADING_MODE
@@ -169,7 +169,7 @@ PolyBot/
 │   ├── ledger.py               # Trades and positions record
 │   ├── ledger_backfill.py      # Backfills the ledger from venue history
 │   ├── sell_orders.py          # Fill-and-kill sell pricing
-│   ├── risk_manager.py         # PortfolioManager: take-profit, stop-loss, edge decay
+│   ├── risk_manager.py         # PortfolioManager: take-profit, stop-loss
 │   └── correlation.py          # Correlation between open positions
 ├── store/                      # trades.db access shared by engine and dashboard
 │   ├── writer.py               # Schema init and engine writes
@@ -221,13 +221,11 @@ These raw models are often overconfident — near-certain probabilities on deep 
 
 **Market-anchored trust blend** (`ENTRY_K`, default `0.4`) — interpolates between the market price and the brain's raw probability in log-odds space: `post = sigmoid(logit(market) + ENTRY_K * (logit(brain) - logit(market)))`. `ENTRY_K` is a trust dial in `[0,1]`: `0` defers fully to the market (the brain is ignored), `1` trusts the brain fully, and in between trusts that fraction of the brain's divergence from the market. When the brain agrees with the market, `post == market` — so the model only moves the price when it genuinely disagrees, and never manufactures edge from nothing.
 
-Design history: this is the third entry-side design, and each change fixed a concrete defect in the last. The original flat probit Wang shift (`WANG_LAMBDA=-0.75`) had a crossover bug that pushed the real output range *away* from 0.5. A shrink toward 0.5 plus a separate market blend fixed monotonicity but manufactured a spurious YES edge on cheap markets even when the brain agreed with the market (market at 0.10, brain at 0.10, yet +60% YES EV out of nothing). The market-anchored form eliminates that by anchoring on the market instead of 0.5. The two retired functions were deleted.
+Design history: this is the third entry-side design, and each change fixed a concrete defect in the last. The original flat probit shift (a Wang Transform, since removed) had a crossover bug that pushed the real output range *away* from 0.5. A shrink toward 0.5 plus a separate market blend fixed monotonicity but manufactured a spurious YES edge on cheap markets even when the brain agreed with the market (market at 0.10, brain at 0.10, yet +60% YES EV out of nothing). The market-anchored form eliminates that by anchoring on the market instead of 0.5. The two retired functions were deleted.
 
 The default `ENTRY_K=0.4` is a **conservative, market-leaning starting value**, not a fitted one: two analyses (a historical backtest and `scripts/trade_rate_check.py`) found the brain's divergence from the market carries no usable signal yet in the traded range, so the model should only lightly influence price until forward dry-run data (`scripts/forward_calibration.py`) earns more trust. Raise it toward 1.0 only on that evidence.
 
 `ENTRY_K=1.0` reproduces the brain's raw probability exactly.
-
-This entry-side calibration is distinct from `PricingEngine`'s hierarchical Wang Transform (`WANG_BASE_LAMBDA`), which is used only on the **exit** side — see `trading/risk_manager.py`'s Wang-edge-decay check in Position Management below.
 
 ### 3. Trade Decision
 
@@ -245,7 +243,7 @@ The pipeline filters markets through several gates before executing:
 Open positions are monitored each cycle. A position is closed when:
 - PnL reaches `TAKE_PROFIT_PCT` (default +20%)
 - PnL falls below `STOP_LOSS_PCT` (default -50%)
-- EV (or Wang edge) drops below `MIN_HOLD_EV` (default -0.10) on re-evaluation
+- EV drops below `MIN_HOLD_EV` (default -0.10) on re-evaluation
 
 Separately, a **drawdown circuit breaker** tracks each wallet's peak equity: if current equity falls more than `MAX_DRAWDOWN_PCT` (default 20%) below that peak, new trade entries pause (existing positions still get managed/exited normally) until equity recovers.
 
@@ -342,11 +340,6 @@ MAX_TTE_DAYS=180
 # market-anchored blend (ENTRY_K), applied to every brain's raw
 # probability before EV is computed.
 ENTRY_K=0.4                  # trust dial [0,1]; 0 = market only, 1 = brain only. Conservative default, not fitted
-
-# Exit-side pricing (see PricingEngine in brains/pricing_engine.py, used only
-# by trading/risk_manager.py's Wang-edge-decay check on open positions)
-WANG_BASE_LAMBDA=0.183
-WANG_MIN_EDGE=0.05
 
 # Risk management
 MAX_DRAWDOWN_PCT=0.20         # pause new entries past this equity drawdown
@@ -563,7 +556,5 @@ Required GitHub secrets: `AWS_ROLE_ARN`, ECR repository URL, EC2 instance ID.
 | `TRADES_DB_PATH` | `/app/trades.db` | SQLite database path (single-wallet mode). Also derives the paper trading data directory as `<parent of this path>/paper_trading` (e.g. `/app/paper_trading`) — must line up with whatever host directory is volume-mounted to that container path, or paper positions/balance/token map won't survive a redeploy |
 | `WALLET_CONFIG_PATH` | — | Path to a wallet `config.json`; if set, overrides `.env`-based config for that wallet |
 | `ENTRY_K` | `0.4` | Entry-side trust dial (`BaseBrain.evaluate()`), `[0,1]`; `0` = defer to market, `1` = trust brain fully. Market-anchored interpolation; conservative default, not fitted |
-| `WANG_BASE_LAMBDA` | `0.183` | Exit-side hierarchical Wang Transform base risk-premium (`PricingEngine`, position-decay check only) |
-| `WANG_MIN_EDGE` | `0.05` | Minimum \|Wang edge\| (probability points) for the exit-side decay check |
 | `MAX_DRAWDOWN_PCT` | `0.20` | Equity drop from peak that pauses new entries (exits still run) |
 | `FRED_API_KEY` | — | Only takes effect if `EconomyHunter` is wired into `PolymarketScannerHunter`'s `hunters=` list — not active in the default deployment (see "Market Discovery" above) |

@@ -43,11 +43,8 @@ class CandidateTrade:
     ev_no: float
     final_ev: float
     entry_price: float
-    wang_lambda: Optional[float] = None  # name kept for continuity; holds entry_k
-    # (logit-shrink strength) as of the entry-side redesign, not a Wang
-    # probit lambda. See core/models.py TradeSignal.wang_lambda.
-    wang_fair_value: Optional[float] = None
-    wang_edge: Optional[float] = None
+    entry_k: Optional[float] = None    # the market-anchor trust dial applied (see TradeSignal)
+    edge: Optional[float] = None       # post_prob - the YES price
     strategy_type: str = "model"       # "model" for brain-driven trades
     correlation_exposure: float = 0.0  # avg correlation with the currently open book (see trading/correlation.py)
     # Entry-snapshot inputs, logged so forward calibration (see
@@ -83,7 +80,6 @@ class SequentialTradingPipeline:
         # Entry pricing (the market-anchored blend) lives in
         # BaseBrain.evaluate() (brains/base.py), which this pipeline calls
         # directly rather than re-deriving fair value itself.
-        self.wang_min_edge = float(getattr(self.config, "wang_min_edge", 0.05))
 
         self.executor = ctx.executor
         self.hunter = ctx.scanner
@@ -158,15 +154,14 @@ class SequentialTradingPipeline:
 
     @staticmethod
     def _analytics_log_fields(candidate: CandidateTrade) -> dict:
-        """Pricing/risk fields for log payloads (Phase 3 Wang fields, Phase 7
-        strategy/correlation fields) — lets us compare raw-brain EV
-        against the Wang-adjusted edge, and separate model-driven from
-        strategy-driven performance, from the trade history alone."""
+        """Pricing/risk fields for log payloads (pricing, strategy and
+        correlation fields) — lets us compare the raw brain against the
+        market-anchored edge, from the trade history alone."""
         return {
             "pre_prob": round(candidate.pre_prob, 4),
-            "wang_lambda": round(candidate.wang_lambda, 4) if candidate.wang_lambda is not None else None,
-            "wang_fair_value": round(candidate.wang_fair_value, 4) if candidate.wang_fair_value is not None else None,
-            "wang_edge": round(candidate.wang_edge, 4) if candidate.wang_edge is not None else None,
+            "post_prob": round(candidate.post_prob, 4),
+            "entry_k": round(candidate.entry_k, 4) if candidate.entry_k is not None else None,
+            "edge": round(candidate.edge, 4) if candidate.edge is not None else None,
             "strategy_type": candidate.strategy_type,
             "correlation_exposure": round(candidate.correlation_exposure, 4),
         }
@@ -257,20 +252,8 @@ class SequentialTradingPipeline:
         pre_prob = signal.pre_prob
         post_prob = signal.post_prob
 
-        wang_lambda = signal.wang_lambda
-        wang_fair_value = signal.wang_fair_value
-        wang_edge = signal.wang_edge
-
-        if abs(wang_edge) < self.wang_min_edge:
-            self.log_func("SCAN-SKIP", asset_type, token_id, {
-                "reason": "wang_edge below minimum",
-                "pre_prob": round(pre_prob, 4),
-                "wang_lambda": round(wang_lambda, 4),
-                "wang_fair_value": round(wang_fair_value, 4),
-                "wang_edge": round(wang_edge, 4),
-                "wang_min_edge": self.wang_min_edge,
-            })
-            return None
+        entry_k = signal.entry_k
+        edge = signal.edge
 
         self.bridge.forecast = float(post_prob)
 
@@ -294,8 +277,8 @@ class SequentialTradingPipeline:
             f"[EV-MATH] raw_p={pre_prob:.3f} "
             f"YES(P: {price_yes:.3f}, FV: {float(post_prob):.3f}, EV: {ev_yes:.2f}) | "
             f"NO(P: {price_no:.3f}, FV: {fair_no:.3f}, EV: {ev_no:.2f}) | PICK: {side}"
+            f" | entry_k={entry_k:.3f} edge={edge:.3f}"
         )
-        diag += f" | wang_lambda={wang_lambda:.3f} wang_edge={wang_edge:.3f}"
         print(diag)
         self.bridge.terminal_logs.appendleft(diag)
 
@@ -313,9 +296,8 @@ class SequentialTradingPipeline:
             ev_no=float(ev_no),
             final_ev=float(final_ev),
             entry_price=float(entry_price),
-            wang_lambda=wang_lambda,
-            wang_fair_value=wang_fair_value,
-            wang_edge=wang_edge,
+            entry_k=entry_k,
+            edge=edge,
             strategy_type="model",
             correlation_exposure=float(correlation_exposure),
             spot=(
@@ -446,7 +428,7 @@ class SequentialTradingPipeline:
             market_name=candidate.question,
             pre_prob=float(candidate.pre_prob),
             post_prob=float(candidate.post_prob),
-            wang_edge=candidate.wang_edge,
+            edge=candidate.edge,
             order_id=getattr(entry, "order_id", None),
             at=self._stamp(),
         )

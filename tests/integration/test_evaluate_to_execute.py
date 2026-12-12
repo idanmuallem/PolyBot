@@ -31,13 +31,12 @@ def _make_pipeline(config=None, balance=100.0, ledger=None):
     if config is None:
         # entry_k=1.0: these tests exercise generic pipeline mechanics
         # (side selection, risk gating, execution) using the brain's raw
-        # fair value directly — see the _wang_pipeline tests below for the
-        # market-anchored blend.
+        # fair value directly — see the market-anchored pricing tests below.
         config = TradingConfig(
             trading_mode="dry_run", min_ev=0.30,
             daily_limit_usd=15.0, max_bet_size_usd=3.0,
             max_daily_trades=10, min_trading_balance=1.0,
-            entry_k=1.0, wang_min_edge=0.0,
+            entry_k=1.0,
         )
 
     ctx = WalletContext(wallet_id="test_wallet", config=config, bridge=bridge, db_path="test_wallet_trades.db")
@@ -305,26 +304,20 @@ def test_stage_execute_records_budget_on_success():
     assert pipeline.account.snapshot().spent_today == pytest.approx(approved_bet, abs=0.01)
 
 
-# ── Wang pricing mode (PricingEngine wiring) ─────────────────────────────────
+# ── Market-anchored entry pricing ────────────────────────────────────────────
 
-def _wang_pipeline(balance=100.0, wang_base_lambda=0.183, wang_min_edge=0.0, min_ev=0.30):
-    # wang_min_edge defaults to 0.0 here: market blending (BaseBrain.evaluate())
-    # shrinks edges relative to the old hierarchical-only Wang math, so most of
-    # these tests (which check metadata propagation, not the min-edge gate
-    # itself) pass an edge floor low enough not to incidentally trip it.
-    # test_wang_mode_skips_market_below_min_edge exercises the gate directly.
+def _anchored_pipeline(balance=100.0, min_ev=0.30):
     config = TradingConfig(
         trading_mode="dry_run", min_ev=min_ev,
         daily_limit_usd=15.0, max_bet_size_usd=3.0,
         max_daily_trades=10, min_trading_balance=1.0,
-        wang_base_lambda=wang_base_lambda, wang_min_edge=wang_min_edge,
     )
     return _make_pipeline(config=config, balance=balance)
 
 
 @freeze_time("2026-06-02T00:00:00+00:00")
-def test_wang_mode_populates_pricing_fields():
-    pipeline, bridge, _ = _wang_pipeline()
+def test_anchored_pricing_populates_pricing_fields():
+    pipeline, bridge, _ = _anchored_pipeline()
     market = _market(price=0.30, expiry_days=10)
     mock_hunter = MagicMock()
     mock_hunter.get_live_truth.return_value = 97_000.0
@@ -340,37 +333,35 @@ def test_wang_mode_populates_pricing_fields():
 
     expected_post = market_anchored_shrink(0.70, 0.30, pipeline.config.entry_k)
     assert candidate.post_prob == pytest.approx(expected_post)
-    # wang_fair_value now equals post_prob (no separate pre-blend value).
-    assert candidate.wang_fair_value == pytest.approx(candidate.post_prob)
     # post sits strictly between market (0.30) and brain (0.70).
     assert 0.30 < candidate.post_prob < 0.70
 
-    assert candidate.wang_lambda is not None
-    assert candidate.wang_edge == pytest.approx(candidate.post_prob - 0.30)
-    # EV is computed off the final (Wang + blended) post_prob, not the raw probability.
+    assert candidate.entry_k == pytest.approx(pipeline.config.entry_k)
+    assert candidate.edge == pytest.approx(candidate.post_prob - 0.30)
+    # EV is computed off the final (market-anchored) post_prob, not the raw probability.
     assert candidate.final_ev == pytest.approx(candidate.post_prob / 0.30 - 1.0, rel=0.01)
 
 
 @freeze_time("2026-06-02T00:00:00+00:00")
-def test_wang_mode_skips_market_below_min_edge():
-    pipeline, bridge, log_calls = _wang_pipeline(wang_min_edge=0.05)
-    # Market price set equal to the brain's raw probability: under the
-    # market-anchored design brain == market -> post_prob == market, so
-    # wang_edge == 0.0 exactly and the trade is skipped below min_edge.
-    market = _market(price=0.70, expiry_days=10)
+def test_entry_k_one_trusts_the_brain_fully():
+    pipeline, bridge, _ = _make_pipeline()  # default _make_pipeline config has entry_k=1.0
+    market = _market(price=0.40)
     mock_hunter = MagicMock()
     mock_hunter.get_live_truth.return_value = 97_000.0
 
     with patch("brains.crypto.HybridCryptoBrain._calculate_probability", return_value=0.70):
         candidate = pipeline._stage_evaluate_ev(market, mock_hunter)
 
-    assert candidate is None
-    assert "SCAN-SKIP" in log_calls
+    assert candidate is not None
+    assert candidate.pre_prob == pytest.approx(0.70)
+    assert candidate.post_prob == pytest.approx(0.70)  # not anchored to the market
+    assert candidate.entry_k == pytest.approx(1.0)
+    assert candidate.edge == pytest.approx(0.30)
 
 
 @freeze_time("2026-06-02T00:00:00+00:00")
-def test_wang_mode_track_log_includes_pricing_fields():
-    pipeline, bridge, log_calls = _wang_pipeline()
+def test_track_log_includes_pricing_fields():
+    pipeline, bridge, log_calls = _anchored_pipeline()
     market = _market(price=0.30, expiry_days=10)
     mock_hunter = MagicMock()
     mock_hunter.get_live_truth.return_value = 97_000.0
@@ -392,7 +383,7 @@ def test_wang_mode_track_log_includes_pricing_fields():
     track_calls = [c for c in captured if c[0] == "TRACK"]
     assert track_calls, "No TRACK entry found"
     payload = track_calls[0][1][2]
-    for key in ("pre_prob", "wang_lambda", "wang_fair_value", "wang_edge"):
+    for key in ("pre_prob", "post_prob", "entry_k", "edge"):
         assert key in payload, f"TRACK payload missing key: {key!r}"
     assert payload["pre_prob"] == pytest.approx(0.85)
 
@@ -401,7 +392,7 @@ def test_wang_mode_track_log_includes_pricing_fields():
 
 @freeze_time("2026-06-02T00:00:00+00:00")
 def test_model_driven_candidate_tagged_strategy_type_model():
-    pipeline, bridge, _ = _wang_pipeline()
+    pipeline, bridge, _ = _anchored_pipeline()
     market = _market(price=0.30, expiry_days=10)
     mock_hunter = MagicMock()
     mock_hunter.get_live_truth.return_value = 97_000.0
@@ -417,7 +408,7 @@ def test_model_driven_candidate_tagged_strategy_type_model():
 def test_correlation_exposure_reflects_open_book(tmp_path):
     from trading.ledger import Ledger
 
-    pipeline, bridge, _ = _wang_pipeline()
+    pipeline, bridge, _ = _anchored_pipeline()
     # The book's asset types come from the Ledger's entry details.
     ledger = Ledger(str(tmp_path / "trades.db"))
     ledger.record_entry(token_id="existing_tok", condition_id="c0", side="YES", shares=10.0,
@@ -438,7 +429,7 @@ def test_correlation_exposure_reflects_open_book(tmp_path):
 
 @freeze_time("2026-06-02T00:00:00+00:00")
 def test_correlation_exposure_zero_with_empty_book():
-    pipeline, bridge, _ = _wang_pipeline()
+    pipeline, bridge, _ = _anchored_pipeline()
     market = _market(price=0.30, expiry_days=10)
     mock_hunter = MagicMock()
     mock_hunter.get_live_truth.return_value = 97_000.0
@@ -452,7 +443,7 @@ def test_correlation_exposure_zero_with_empty_book():
 
 @freeze_time("2026-06-02T00:00:00+00:00")
 def test_analytics_fields_present_in_track_log():
-    pipeline, bridge, log_calls = _wang_pipeline()
+    pipeline, bridge, log_calls = _anchored_pipeline()
     market = _market(price=0.30, expiry_days=10)
     mock_hunter = MagicMock()
     mock_hunter.get_live_truth.return_value = 97_000.0
@@ -460,7 +451,7 @@ def test_analytics_fields_present_in_track_log():
     captured = []
     pipeline.log_func = lambda level, *a, **kw: captured.append((level, a, kw))
 
-    # raw=0.85: see test_wang_mode_track_log_includes_pricing_fields for why
+    # raw=0.85: see test_track_log_includes_pricing_fields for why
     # 0.70 no longer clears min_ev at PRICE_FLOOR once market blending applies.
     with patch("brains.crypto.HybridCryptoBrain._calculate_probability", return_value=0.85):
         candidate = pipeline._stage_evaluate_ev(market, mock_hunter)

@@ -27,7 +27,7 @@ class MarketData:
 
 @dataclass
 class TradeSignal:
-    post_prob: float        # final risk-adjusted P(YES): raw -> Wang -> market-blend
+    post_prob: float        # final P(YES): the brain's raw probability anchored to the market (entry_k)
     expected_value: float   # EV of the chosen side, computed off post_prob
     is_tradable: bool       # meets the EV threshold
     entry_cost: float       # entry_price plus the taker fee per share
@@ -35,11 +35,8 @@ class TradeSignal:
     # Pricing diagnostics (see BaseBrain.evaluate() in brains/base.py) -
     # populated even when is_tradable is False, so callers can log why.
     pre_prob: float = 0.0            # the brain's unadjusted model output
-    wang_fair_value: float = 0.0     # entry-side value; no separate pre-blend value (equals post_prob)
-    wang_lambda: float = 0.0         # field name kept for storage/dashboard continuity;
-    # holds entry_k (logit-shrink strength, [0,1]) as of the entry-side
-    # redesign, not a probit Wang lambda. See brains/pricing_engine.py.
-    wang_edge: float = 0.0           # post_prob - market_price (post blend)
+    entry_k: float = 0.0             # the market-anchor trust dial applied, [0, 1]
+    edge: float = 0.0                # post_prob - market_price (the YES price)
     side: str = "YES"                # YES or NO - whichever side has the larger EV
     ev_yes: float = 0.0
     ev_no: float = 0.0

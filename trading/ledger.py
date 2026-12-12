@@ -46,7 +46,7 @@ _SCHEMA = (
         entry_price   REAL NOT NULL,
         pre_prob      REAL,
         post_prob     REAL,
-        wang_edge     REAL,
+        edge          REAL,
         group_id      TEXT,
         order_id      TEXT,
         order_cancelled INTEGER,
@@ -107,6 +107,8 @@ _ADDED_COLUMNS = (
     ("trades", "group_id", "TEXT"),
     ("positions", "order_id", "TEXT"),
     ("positions", "order_cancelled", "INTEGER"),
+    # Replaced the wang_edge column, which older databases keep unread.
+    ("positions", "edge", "REAL"),
 )
 
 
@@ -124,7 +126,7 @@ class Holding:
     market_name: Optional[str]
     pre_prob: Optional[float]
     post_prob: Optional[float]
-    wang_edge: Optional[float]
+    edge: Optional[float]
     opened_at: str
     # The entry's resting order while what it filled is still unknown (a
     # live buy is a GTC limit order); None once settled, or for a fill.
@@ -205,7 +207,7 @@ class Ledger:
         self, *, token_id: str, condition_id: Optional[str], side: str, shares: float,
         price: float, venue: str, strategy: str, asset_type: Optional[str] = None,
         market_name: Optional[str] = None, pre_prob: Optional[float] = None,
-        post_prob: Optional[float] = None, wang_edge: Optional[float] = None,
+        post_prob: Optional[float] = None, edge: Optional[float] = None,
         order_id: Optional[str] = None,
         order_cancelled: bool = False, at: Optional[str] = None,
     ) -> int:
@@ -220,10 +222,10 @@ class Ledger:
         with self._connect() as conn:
             cur = conn.execute(
                 "INSERT INTO positions (venue, strategy, token_id, condition_id, side, asset_type, "
-                "market_name, shares, entry_price, pre_prob, post_prob, wang_edge, order_id, "
+                "market_name, shares, entry_price, pre_prob, post_prob, edge, order_id, "
                 "order_cancelled, opened_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (venue, strategy, str(token_id), condition_id, side, asset_type, market_name,
-                 float(shares), float(price), pre_prob, post_prob, wang_edge,
+                 float(shares), float(price), pre_prob, post_prob, edge,
                  (str(order_id) if order_id is not None else None), int(bool(order_cancelled)), ts),
             )
             position_id = int(cur.lastrowid)
@@ -655,6 +657,6 @@ def _holding(row) -> Holding:
         shares=float(row["shares"]), entry_price=float(row["entry_price"]),
         venue=row["venue"], strategy=row["strategy"], asset_type=row["asset_type"],
         market_name=row["market_name"], pre_prob=row["pre_prob"], post_prob=row["post_prob"],
-        wang_edge=row["wang_edge"], opened_at=row["opened_at"],
+        edge=row["edge"], opened_at=row["opened_at"],
         order_id=row["order_id"], order_cancelled=bool(row["order_cancelled"]),
     )

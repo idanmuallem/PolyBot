@@ -140,7 +140,6 @@ def render_activity_chart(level_counts: dict):
         "TAKE-PROFIT":    "#3b82f6",
         "STOP-LOSS":      "#ef4444",
         "EV-CONVERGENCE": "#8b5cf6",
-        "WANG-EDGE-DECAY": "#a78bfa",
         "EXPIRED":        "#f59e0b",
         "REJECTED":       "#f59e0b",
         "FILTERED":       "#fb923c",

@@ -10,11 +10,7 @@ DEFAULT_MIN_EV = 0.20
 DEFAULT_MAX_BET_SIZE_USD = 3.0
 DEFAULT_DAILY_LIMIT_USD = 15.0
 
-# Entry-side pricing (see BaseBrain.evaluate() in brains/base.py). Distinct
-# from wang_base_lambda below, which is the oracle3-calibrated hierarchical
-# prior used only by the exit-side Wang-edge-decay check in
-# trading/risk_manager.py - changing that one would silently alter open-
-# position exit behavior, so entry calibration gets its own constant.
+# Entry-side pricing (see BaseBrain.evaluate() in brains/base.py).
 #
 # entry_k is the entry-side TRUST DIAL for brains/pricing_engine.
 # market_anchored_shrink(): post = sigmoid(logit(market) + k*(logit(brain) -
@@ -23,8 +19,8 @@ DEFAULT_DAILY_LIMIT_USD = 15.0
 # the brain's divergence from the market, in logit space. When brain ==
 # market, post == market for every k (no manufactured edge).
 #
-# This is the third entry-side design. It replaced (1) the old WANG_LAMBDA
-# probit shift (crossover bug) and (2) a shrink-toward-0.5 step + separate
+# This is the third entry-side design. It replaced (1) a probit-shift
+# transform (crossover bug) and (2) a shrink-toward-0.5 step + separate
 # model_weight blend, which manufactured a spurious YES edge on cheap markets
 # even on brain/market agreement. entry_k subsumed the old model_weight.
 #
@@ -99,10 +95,6 @@ class TradingConfig:
     # injection (see hunters/economy.py), never os.getenv().
     fred_api_key: str = ""
 
-    # Wang Transform pricing (see brains/pricing_engine.py).
-    wang_base_lambda: float = 0.183  # exit-side only - see trading/risk_manager.py
-    wang_min_edge: float = 0.05  # minimum |wang_edge| (probability points) to consider a trade
-
     # Entry-side trust dial consumed by BaseBrain.evaluate() (see
     # DEFAULT_ENTRY_K above).
     entry_k: float = DEFAULT_ENTRY_K
@@ -118,18 +110,16 @@ class TradingConfig:
 
         # entry_k is a trust weight that must live in [0, 1] (see
         # brains/pricing_engine.market_anchored_shrink). A value outside that
-        # range is almost always a mistake - most dangerously a leftover
-        # WANG_LAMBDA value (e.g. -0.75) mis-mapped onto entry_k, which the
-        # blend would silently treat as k<=0, i.e. TOTAL deference to the
-        # market (the brain ignored) rather than the intended behavior. Clamp loudly instead of failing
+        # range is almost always a mistake, which the blend would silently
+        # treat as k<=0, i.e. TOTAL deference to the market (the brain
+        # ignored) rather than the intended behavior. Clamp loudly instead of failing
         # closed, so a bad env var never silently neuters the model.
         if not (0.0 <= self.entry_k <= 1.0):
             clamped = max(0.0, min(1.0, self.entry_k))
             logging.warning(
-                "entry_k=%.4f is outside [0.0, 1.0]; clamping to %.4f. If this "
-                "came from a leftover WANG_LAMBDA value, note the semantics "
-                "changed: ENTRY_K is a trust weight in [0,1] (1.0 = trust "
-                "the brain fully), not a probit lambda. See brains/pricing_engine.py.",
+                "entry_k=%.4f is outside [0.0, 1.0]; clamping to %.4f. ENTRY_K "
+                "is a trust weight in [0,1] (1.0 = trust the brain fully). "
+                "See brains/pricing_engine.py.",
                 self.entry_k, clamped,
             )
             self.entry_k = clamped
@@ -149,23 +139,6 @@ class TradingConfig:
         # process-env config — not on import of this module.
         load_dotenv("config/.env")
 
-        # Deprecation guard: WANG_LAMBDA was the old entry-side env var. It is
-        # no longer read (replaced by ENTRY_K, with different semantics - see
-        # brains/pricing_engine.py). A deployment whose .env still sets it
-        # would otherwise get no signal that the line is dead. Warn loudly so
-        # the operator renames it; we deliberately do NOT translate the old
-        # value, because a probit lambda and a [0,1] shrink strength are not
-        # interchangeable.
-        if os.getenv("WANG_LAMBDA") is not None and os.getenv("ENTRY_K") is None:
-            logging.warning(
-                "WANG_LAMBDA is set in the environment but is no longer used; "
-                "it has been replaced by ENTRY_K (a trust dial in [0,1], 0 = "
-                "market only, 1 = brain only, not a probit lambda). Falling "
-                "back to ENTRY_K default (%.2f). Rename WANG_LAMBDA -> ENTRY_K "
-                "in your .env to silence this.",
-                DEFAULT_ENTRY_K,
-            )
-
         return cls(
             min_ev=float(os.getenv("MIN_EV", str(DEFAULT_MIN_EV))),
             min_tte_minutes=int(os.getenv("MIN_TTE_MINUTES", "60")),
@@ -184,8 +157,6 @@ class TradingConfig:
             proxy_address=_env_first("POLYMARKET_PROXY_ADDRESS", "POLY_ADDRESS"),
             signature_type=int(os.getenv("SIGNATURE_TYPE", "2")),
             fred_api_key=_env_first("FRED_API_KEY"),
-            wang_base_lambda=float(os.getenv("WANG_BASE_LAMBDA", "0.183")),
-            wang_min_edge=float(os.getenv("WANG_MIN_EDGE", "0.05")),
             entry_k=float(os.getenv("ENTRY_K", str(DEFAULT_ENTRY_K))),
             max_drawdown_pct=float(os.getenv("MAX_DRAWDOWN_PCT", "0.20")),
         )
