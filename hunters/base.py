@@ -2,28 +2,44 @@
 Base classes for all market hunters.
 
 A Hunter discovers Polymarket markets matching a specific asset domain
-(Crypto, Economy) and surfaces the best candidate for evaluation.
+(Crypto, Economy) and returns every qualifying candidate for evaluation.
 """
 
-from abc import ABC, abstractmethod
-from typing import Optional, Dict, Any
 import json
+import re
+from abc import ABC, abstractmethod
+from typing import Any, Callable, Dict, List, Optional
+
 from curl_cffi import requests as crequests
 from core.fees import fee_schedule_from_gamma
 from core.models import MarketData, PRICE_FLOOR, PRICE_CEILING
+
+
+def gamma_get(url: str, params: dict) -> Any:
+    """GET a Gamma endpoint and return its parsed JSON body."""
+    resp = crequests.get(url, params=params, impersonate="chrome120", timeout=15)
+    if resp.status_code != 200:
+        raise RuntimeError(f"HTTP {resp.status_code}")
+    return resp.json()
+
+
+def match_whole_word(text: str, words_by_asset: Dict[str, tuple]) -> Optional[str]:
+    """The one asset whose words appear in *text* as whole words, or None
+    when none or several do ("Hegseth" is not ETH)."""
+    text = (text or "").lower()
+    found = {
+        asset for asset, words in words_by_asset.items()
+        if re.search(r"\b(?:" + "|".join(re.escape(w.lower()) for w in words) + r")\b", text)
+    }
+    return found.pop() if len(found) == 1 else None
 
 
 class BaseHunter(ABC):
     """Abstract interface every hunter must satisfy."""
 
     @abstractmethod
-    def hunt(self, skip_ids: list = None, add_cooldown_func=None) -> Optional[MarketData]:
-        """Return the best matching market, or None if nothing qualifies.
-
-        Args:
-            skip_ids: Market IDs currently in cooldown — these are skipped.
-            add_cooldown_func: Callback to register a rejected market_id.
-        """
+    def hunt(self) -> List[MarketData]:
+        """Return every market that qualifies for evaluation this tick."""
 
     @abstractmethod
     def get_anchor_value(self) -> Optional[float]:
@@ -39,222 +55,162 @@ class BaseHunter(ABC):
 
 
 class BasePolymarketHunter(BaseHunter):
-    """Shared scanning logic for hunters that query the Polymarket Gamma API.
+    """Shared discovery for hunters that read the Polymarket Gamma API.
 
-    Concrete subclasses supply three domain-specific hooks:
-      - :meth:`extract_strike`     – parse a numeric strike from arbitrary text
-      - :meth:`get_search_aliases` – keywords used to match event titles/slugs
-      - :meth:`_resolve_keyword`   – optional anchor/keyword adjustment per match
+    One tagged `/events` fetch (``TAG_SLUG``: active, not closed, by volume,
+    paginated with ``limit`` and ``offset``) per tick. Concrete subclasses
+    supply the domain hooks:
+      - :meth:`match_asset`    – the asset an event is about, or None
+      - :meth:`anchor_for`     – that asset's real-world value this tick
+      - :meth:`extract_strike` – parse a numeric strike from market text
     """
 
     POLYMARKET_BASE = "https://gamma-api.polymarket.com/events"
+    TAG_SLUG: str = ""
+    PAGE_SIZE = 100
+    # Gamma orders events by volume, so pages past the first few hold
+    # markets under MIN_VOLUME anyway.
+    MAX_PAGES = 5
 
     PRICE_FLOOR = PRICE_FLOOR
     PRICE_CEILING = PRICE_CEILING
     MIN_VOLUME = 50_000
 
-    def __init__(self, polymarket_base: str = POLYMARKET_BASE):
+    def __init__(
+        self,
+        http_get: Optional[Callable[[str, dict], Any]] = None,
+        polymarket_base: str = POLYMARKET_BASE,
+    ):
+        """*http_get(url, params)* returns a Gamma response's parsed JSON
+        (default: `gamma_get`); tests pass a fake transport."""
+        self.http_get = http_get or gamma_get
         self.polymarket_base = polymarket_base
 
-    def _scan_polymarket(
-        self,
-        anchor: float,
-        keyword: str,
-        skip_ids: list = None,
-        max_pages: int = 2,
-        required_keywords: list = None,
-        add_cooldown_func=None,
-    ) -> Optional[MarketData]:
-        """Paginate the Polymarket events API and return the highest-volume match.
-
-        Args:
-            anchor: Real-world reference value used for strike validation.
-            keyword: Primary query term sent to the API.
-            skip_ids: Market IDs to ignore (cooldown cache).
-            max_pages: Page budget for the scan. The Gamma API returns
-                results sorted by volume descending, so pages beyond the
-                first couple are low-volume markets that almost always get
-                rejected anyway — not worth the extra HTTP round-trips on
-                every hunt() call (see decision_pipeline.SequentialTradingPipeline._stage_hunt).
-            required_keywords: Extra strings that must appear in event title/slug.
-            add_cooldown_func: Callback to register rejected market IDs.
-        """
-        if skip_ids is None:
-            skip_ids = []
-        if required_keywords is None:
-            required_keywords = []
-
-        aliases = [k.lower() for k in self.get_search_aliases()]
-        if keyword.lower() not in aliases:
-            aliases.append(keyword.lower())
-
-        best_market = None
-        highest_volume = 0.0
+    def hunt(self) -> List[MarketData]:
         tag = self.__class__.__name__
-        skipped_cooldown = 0
+        found: List[MarketData] = []
+        rejected = {"no_asset": 0, "no_anchor": 0, "price": 0, "no_strike": 0, "volume": 0}
 
-        for page in range(max_pages):
+        for event in self._events():
+            asset = self.match_asset(event)
+            if asset is None:
+                rejected["no_asset"] += 1
+                continue
+            anchor = self.anchor_for(asset)
+            if not anchor or anchor <= 0:
+                rejected["no_anchor"] += 1
+                continue
+            for market in event.get("markets", []):
+                candidate = self._qualify(event, market, asset, anchor, rejected)
+                if candidate is not None:
+                    found.append(candidate)
+
+        # One summary line per hunt, never one per market: per-market prints
+        # once grew the container log to 3+ GB and filled the disk.
+        print(f"[{tag}] {len(found)} candidates | rejected {rejected}")
+        return found
+
+    def _events(self):
+        """Every event of the tagged fetch, one request per page."""
+        tag = self.__class__.__name__
+        for page in range(self.MAX_PAGES):
             params = {
+                "tag_slug": self.TAG_SLUG,
                 "active": "true",
                 "closed": "false",
-                "limit": 100,
-                "offset": page * 100,
-                "query": keyword,
                 "order": "volume",
                 "ascending": "false",
+                "limit": self.PAGE_SIZE,
+                "offset": page * self.PAGE_SIZE,
             }
             try:
-                resp = crequests.get(
-                    self.polymarket_base,
-                    params=params,
-                    impersonate="chrome120",
-                    timeout=15,
-                )
-                if resp.status_code != 200:
-                    break
-                events = resp.json()
-                if not events:
-                    break
-
-                for event in events:
-                    title = event.get("title", "").lower()
-                    slug = event.get("slug", "").lower()
-
-                    if required_keywords and not all(
-                        kw.lower() in title or kw.lower() in slug
-                        for kw in required_keywords
-                    ):
-                        continue
-
-                    matched_alias = next(
-                        (a for a in aliases if a in title or a in slug), None
-                    )
-                    if not matched_alias:
-                        continue
-
-                    for market in event.get("markets", []):
-                        if market.get("closed"):
-                            continue
-
-                        tokens = market.get("clobTokenIds")
-                        if isinstance(tokens, str):
-                            try:
-                                tokens = json.loads(tokens)
-                            except Exception:
-                                tokens = None
-                        if not (isinstance(tokens, list) and tokens):
-                            continue
-
-                        market_id = str(tokens[0]).strip()
-                        no_market_id = str(tokens[1]).strip() if len(tokens) > 1 else None
-
-                        if market_id in skip_ids:
-                            # One summary line per scan (below) instead of one
-                            # line per market: the per-market print grew the
-                            # container log to 3+ GB and filled the disk.
-                            skipped_cooldown += 1
-                            continue
-
-                        current_price = float(
-                            market.get("lastTradePrice")
-                            or market.get("last_price")
-                            or market.get("mid_price")
-                            or 0
-                        )
-                        if current_price < self.PRICE_FLOOR or current_price > self.PRICE_CEILING:
-                            if add_cooldown_func:
-                                add_cooldown_func(market_id)
-                            continue
-
-                        anchor, keyword = self._resolve_keyword(
-                            anchor, event, market, keyword, matched_alias
-                        )
-
-                        full_text = " ".join(filter(None, [
-                            event.get("title"),
-                            market.get("groupItemTitle"),
-                            market.get("title"),
-                            market.get("question"),
-                        ]))
-
-                        valid_strike = self.extract_strike(full_text, anchor)
-                        if valid_strike is None:
-                            print(f"[{tag}] REJECT no-strike | {full_text[:80]} | id={market_id}")
-                            if add_cooldown_func:
-                                add_cooldown_func(market_id)
-                            continue
-
-                        volume = float(
-                            market.get("volume")
-                            or market.get("liquidity")
-                            or market.get("tradingVolume")
-                            or 0
-                        )
-                        if volume < self.MIN_VOLUME:
-                            if add_cooldown_func:
-                                add_cooldown_func(market_id)
-                            continue
-
-                        if volume > highest_volume:
-                            highest_volume = volume
-                            market_name = (
-                                f"{event.get('title', '')} - {market.get('groupItemTitle', '')}".strip(" -")
-                                or market.get("question", "unknown")
-                            )
-                            expiry_date = (
-                                market.get("endDateIso")
-                                or market.get("endDate")
-                                or event.get("endDate")
-                                or None
-                            )
-                            best_market = MarketData(
-                                market_id=market_id,
-                                asset_type=f"{self.get_topic_type()}::{keyword}",
-                                strike_price=valid_strike,
-                                question=market.get("question"),
-                                market_name=market_name,
-                                initial_price=current_price,
-                                volume=volume,
-                                expiry_date=expiry_date,
-                                no_market_id=no_market_id,
-                                condition_id=market.get("conditionId") or market.get("condition_id"),
-                                slug=market.get("slug") or event.get("slug"),
-                                description=market.get("description") or event.get("description") or "",
-                                fee_schedule=fee_schedule_from_gamma(market),
-                            )
-                            print(
-                                f"[{tag}] SELECT | {market_name} | "
-                                f"id={market_id} | price={current_price:.3f} | "
-                                f"strike={valid_strike} | volume={volume:,.0f}"
-                            )
-
+                events = self.http_get(self.polymarket_base, params)
             except Exception as e:
                 print(f"[{tag}] Scan error on page {page}: {str(e).encode('ascii', errors='replace').decode()}")
-                break
+                return
+            if not events:
+                return
+            yield from events
+            if len(events) < self.PAGE_SIZE:
+                return
 
-        if skipped_cooldown:
-            print(f"[{tag}] skipped {skipped_cooldown} markets in cooldown")
-        return best_market
+    def _qualify(self, event, market, asset, anchor, rejected) -> Optional[MarketData]:
+        """*market* as a candidate, or None when it fails a filter (open,
+        price bounds, strike found, volume)."""
+        if market.get("closed"):
+            return None
+
+        tokens = market.get("clobTokenIds")
+        if isinstance(tokens, str):
+            try:
+                tokens = json.loads(tokens)
+            except Exception:
+                tokens = None
+        if not (isinstance(tokens, list) and tokens):
+            return None
+        market_id = str(tokens[0]).strip()
+        no_market_id = str(tokens[1]).strip() if len(tokens) > 1 else None
+
+        current_price = float(
+            market.get("lastTradePrice")
+            or market.get("last_price")
+            or market.get("mid_price")
+            or 0
+        )
+        if current_price < self.PRICE_FLOOR or current_price > self.PRICE_CEILING:
+            rejected["price"] += 1
+            return None
+
+        full_text = " ".join(filter(None, [
+            event.get("title"),
+            market.get("groupItemTitle"),
+            market.get("title"),
+            market.get("question"),
+        ]))
+        valid_strike = self.extract_strike(full_text, anchor)
+        if valid_strike is None:
+            rejected["no_strike"] += 1
+            return None
+
+        volume = float(
+            market.get("volume")
+            or market.get("liquidity")
+            or market.get("tradingVolume")
+            or 0
+        )
+        if volume < self.MIN_VOLUME:
+            rejected["volume"] += 1
+            return None
+
+        market_name = (
+            f"{event.get('title', '')} - {market.get('groupItemTitle', '')}".strip(" -")
+            or market.get("question", "unknown")
+        )
+        return MarketData(
+            market_id=market_id,
+            asset_type=f"{self.get_topic_type()}::{asset}",
+            strike_price=valid_strike,
+            question=market.get("question"),
+            market_name=market_name,
+            initial_price=current_price,
+            volume=volume,
+            expiry_date=market.get("endDateIso") or market.get("endDate") or event.get("endDate") or None,
+            no_market_id=no_market_id,
+            condition_id=market.get("conditionId") or market.get("condition_id"),
+            slug=market.get("slug") or event.get("slug"),
+            description=market.get("description") or event.get("description") or "",
+            fee_schedule=fee_schedule_from_gamma(market),
+        )
+
+    @abstractmethod
+    def match_asset(self, event: Dict[str, Any]) -> Optional[str]:
+        """The asset *event* is about (e.g. "BTCUSDT"), matched by whole
+        word on its title/slug, or None to skip the event."""
+
+    @abstractmethod
+    def anchor_for(self, asset: str) -> Optional[float]:
+        """*asset*'s real-world reference value, used to validate strikes."""
 
     @abstractmethod
     def extract_strike(self, text: str, anchor: float) -> Optional[float]:
         """Parse a numeric strike value from *text* given the current *anchor*."""
-
-    @abstractmethod
-    def get_search_aliases(self) -> list:
-        """Keywords matched against event titles and slugs during scanning."""
-
-    def _resolve_keyword(
-        self,
-        anchor: float,
-        event: Dict[str, Any],
-        market: Dict[str, Any],
-        current_keyword: str,
-        matched_alias: str,
-    ) -> tuple[float, str]:
-        """Hook called when an alias matches; returns an (anchor, keyword) pair.
-
-        Override to remap aliases to canonical keywords or fetch a domain-specific
-        anchor. Default implementation returns the inputs unchanged.
-        """
-        return anchor, current_keyword

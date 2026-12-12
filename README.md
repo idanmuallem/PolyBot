@@ -195,7 +195,7 @@ PolyBot/
 
 ### 1. Market Discovery (Hunters)
 
-Each hunter queries the Polymarket Gamma API for open markets matching its asset class. It then fetches a real-world **anchor value** from an external source:
+Each tick, each hunter fetches the Polymarket Gamma events tagged with its topic (one request per page) and returns every qualifying market; the pipeline evaluates them all and enters best-EV-first. It then fetches a real-world **anchor value** from an external source:
 
 | Hunter | Markets | Anchor Source | Active by default? |
 |---|---|---|---|
@@ -204,7 +204,7 @@ Each hunter queries the Polymarket Gamma API for open markets matching its asset
 
 **Adding a topic** takes two small classes and one registry line; `EconomyHunter` and `EconomyBrain` (about 260 lines together with `FredClient`) are the worked example:
 
-1. A hunter in `hunters/` subclassing `BasePolymarketHunter`: `get_topic_type()`, `get_anchor_value()`, `get_live_truth()`, `extract_strike()`, `get_search_aliases()`.
+1. A hunter in `hunters/` subclassing `BasePolymarketHunter`: a Gamma `TAG_SLUG`, `get_topic_type()`, `get_anchor_value()`, `get_live_truth()`, `extract_strike()`, `match_asset()` (whole-word match of the event's title/slug) and `anchor_for()`.
 2. A brain in `brains/` subclassing `BaseBrain`: implement `_calculate_probability()`; entry calibration and EV come from the base class.
 3. One branch in `get_brain_for_asset_type()` (`brains/__init__.py`), then pass the hunter via `PolymarketScannerHunter(hunters=[...])`.
 
