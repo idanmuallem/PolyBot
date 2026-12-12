@@ -5,8 +5,8 @@ tests/unit/test_venue_contract.py): fills at the listed price with no
 slippage, charges each market's fee schedule, refuses what it can't fill,
 and settles closed markets.
 
-Exchange controls for tests: list_market(), set_price(), close_market(),
-limit_depth(),
+Exchange controls for tests: list_market(), set_price(), set_bid(),
+close_market(), limit_depth(),
 fail_position_reads() / restore_position_reads().
 
 Resting buys (the live CLOB's behaviour, for tests of the engine around
@@ -74,6 +74,7 @@ class FakeVenue:
     def __init__(self, cash: float = 1000.0) -> None:
         self._cash = float(cash)
         self._prices: Dict[str, float] = {}           # token -> price per share
+        self._bids: Dict[str, Optional[float]] = {}   # token -> best bid, where not its price
         self._markets: Dict[str, MarketRef] = {}      # token -> market
         self._winners: Dict[MarketRef, str] = {}      # closed market -> winning side
         self._holdings: Dict[str, _Holding] = {}      # token -> holding
@@ -100,6 +101,13 @@ class FakeVenue:
     def set_price(self, market: MarketRef, side: str, price: float) -> None:
         token = market.token_for(side)
         self._prices[token] = float(price)
+        self._markets[token] = market
+
+    def set_bid(self, market: MarketRef, side: str, bid: Optional[float]) -> None:
+        """One side's best bid, apart from its price (the mark); None: the
+        book has no bids. Sales fill at the bid."""
+        token = market.token_for(side)
+        self._bids[token] = None if bid is None else float(bid)
         self._markets[token] = market
 
     def close_market(self, market: MarketRef, winning_side: str) -> None:
@@ -198,7 +206,7 @@ class FakeVenue:
         log_paper_sell(log_func, str(token_id), shares, price)
         token_id = str(token_id)
         holding = self._holdings.get(token_id)
-        bid = self._prices.get(token_id)
+        bid = self._bid(token_id)
         shares = float(shares)
         if holding is None or bid is None or shares <= 0 or shares > holding.shares + 1e-9:
             return False
@@ -225,6 +233,12 @@ class FakeVenue:
             market=market, side=side, shares=shares, price=bid, filled=shares, open=False,
         )
         return LimitOrder(id=order_id, token_id=token_id, details={"price": bid})
+
+    def best_bid(self, token_id: str) -> Optional[float]:
+        market = self._markets.get(str(token_id))
+        if market is None or self._market_closed(market):
+            return None
+        return self._bid(str(token_id))
 
     def place_limit_buy(
         self, market: MarketRef, side: str, usd: float, limit_price: float,
@@ -322,6 +336,12 @@ class FakeVenue:
 
     def _market_closed(self, market: MarketRef) -> bool:
         return market in self._winners
+
+    def _bid(self, token: str) -> Optional[float]:
+        """The token's best bid: set_bid()'s, else its price."""
+        if token in self._bids:
+            return self._bids[token]
+        return self._prices.get(token)
 
     def _rest_buy(self, market: MarketRef, side: str, usd: float, price) -> Optional[LimitOrder]:
         token = market.token_for(side)

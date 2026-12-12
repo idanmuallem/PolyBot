@@ -14,7 +14,7 @@ from trading.ledger import Ledger
 from trading.risk_manager import PortfolioManager
 
 
-def _make_pm(take_profit=0.20, stop_loss=-0.50, min_hold_ev=-0.10, ledger=None):
+def _make_pm(take_profit=0.20, stop_loss=-0.50, ledger=None):
     bridge = DataBridge()
     bridge.current_balance = 50.0
     bridge.current_portfolio = []
@@ -23,13 +23,13 @@ def _make_pm(take_profit=0.20, stop_loss=-0.50, min_hold_ev=-0.10, ledger=None):
     config = TradingConfig(
         take_profit_pct=take_profit,
         stop_loss_pct=stop_loss,
-        min_hold_ev=min_hold_ev,
         trading_mode="dry_run",
     )
     ctx = WalletContext(wallet_id="test_wallet", config=config, bridge=bridge, db_path="test_wallet_trades.db")
     executor = MagicMock()
     executor.venue.name = "paper"
     executor.get_open_positions.return_value = []
+    executor.venue.best_bid.return_value = None  # no bid: no exit check
     pm = PortfolioManager(bridge=ctx.bridge, executor=executor, config=ctx.config,
                           db_path=ctx.db_path, ledger=ledger)
     return pm, bridge, executor
@@ -45,6 +45,11 @@ def _enter(ledger, token_id, side="YES", strategy="crypto", **details):
     entry details (pre_prob, post_prob, edge, asset_type, ...)."""
     ledger.record_entry(token_id=token_id, condition_id=f"cond-{token_id}", side=side,
                         shares=10.0, price=0.40, venue="paper", strategy=strategy, **details)
+
+
+def _bid(executor, bid):
+    """Every held token's best bid (exits are judged on it; entry is 0.40)."""
+    executor.venue.best_bid.return_value = bid
 
 
 def _pos(pnl_ratio=0.0, live_ev=0.0, token_id="tok1", price=0.50, shares=10.0, value=5.0, side="YES"):
@@ -68,6 +73,7 @@ def test_take_profit_triggered():
     pos = _pos(pnl_ratio=0.25, token_id="take_tok")
     executor.get_open_positions.side_effect = [[pos], []]
     executor.sell_position.return_value = SOLD_ALL
+    _bid(executor, 0.50)  # +25% on 0.40
 
     log_levels = []
     pm.manage_portfolio(lambda level, *a, **kw: log_levels.append(level))
@@ -80,9 +86,10 @@ def test_take_profit_logs_initial_price_for_per_share_pnl():
     """The dashboard's Avg $/share (Closed) stat needs both entry
     (initial_price) and exit (price) in the logged payload."""
     pm, bridge, executor = _make_pm()
-    pos = _pos(pnl_ratio=0.25, token_id="take_tok", price=0.50)  # initial_price=0.40 (fixture default)
+    pos = _pos(pnl_ratio=0.25, token_id="take_tok", price=0.55)  # initial_price=0.40 (fixture default)
     executor.get_open_positions.side_effect = [[pos], []]
     executor.sell_position.return_value = SOLD_ALL
+    _bid(executor, 0.50)
 
     payloads = []
     pm.manage_portfolio(lambda level, asset_type, token_id, payload: payloads.append((level, payload)))
@@ -97,6 +104,7 @@ def test_stop_loss_triggered():
     pos = _pos(pnl_ratio=-0.60, token_id="stop_tok")
     executor.get_open_positions.side_effect = [[pos], []]
     executor.sell_position.return_value = SOLD_ALL
+    _bid(executor, 0.16)
 
     log_levels = []
     pm.manage_portfolio(lambda level, *a, **kw: log_levels.append(level))
@@ -209,8 +217,10 @@ def test_successful_live_exit_never_logs_expired():
 # ── Post-exit cooldown (prevents same-market buy/exit/re-buy churn) ──────────
 
 @freeze_time("2026-06-02T00:00:00+00:00")
-@pytest.mark.parametrize("level", ["EV-CONVERGENCE", "STOP-LOSS"])
-def test_loss_type_exit_sets_cooldown(level):
+@pytest.mark.parametrize("level", ["TAKE-PROFIT", "STOP-LOSS"])
+def test_every_exit_sets_cooldown(level):
+    """Take-profit included: selling at the bid and buying back at the ask
+    with no new information only pays the spread."""
     pm, bridge, executor = _make_pm()
     pos = _pos(pnl_ratio=-0.30, token_id="churny_tok")
     executor.sell_position.return_value = SOLD_ALL
@@ -221,19 +231,6 @@ def test_loss_type_exit_sets_cooldown(level):
     cooldown_until = pm.gate.exit_cooldown_until("churny_tok")
     # frozen "now" (2026-06-02T00:00:00Z) plus the default 24h cooldown window
     assert cooldown_until == datetime(2026, 6, 3, 0, 0, tzinfo=timezone.utc)
-
-
-@freeze_time("2026-06-02T00:00:00+00:00")
-def test_take_profit_exit_does_not_set_cooldown():
-    """A profitable exit means the model was right about the market --
-    re-entering it afterward is a legitimate trade, not churn."""
-    pm, bridge, executor = _make_pm()
-    pos = _pos(pnl_ratio=0.25, token_id="tp_tok")
-    executor.sell_position.return_value = SOLD_ALL
-
-    pm._exit_position(pos, "TAKE-PROFIT", 0.20, {}, lambda *a, **kw: None)
-
-    assert pm.gate.exit_cooldown_until("tp_tok") is None
 
 
 @freeze_time("2026-06-02T00:00:00+00:00")
@@ -255,7 +252,7 @@ def test_exit_cooldown_expires_and_is_pruned():
     executor.sell_position.return_value = SOLD_ALL
 
     with freeze_time("2026-06-02T00:00:00+00:00"):
-        pm._exit_position(pos, "EV-CONVERGENCE", -0.10, {}, lambda *a, **kw: None)
+        pm._exit_position(pos, "STOP-LOSS", -0.25, {}, lambda *a, **kw: None)
         assert pm.gate.exit_cooldown_until("churny_tok") is not None
 
     # Just under the 24h window: still blocked.
@@ -267,24 +264,11 @@ def test_exit_cooldown_expires_and_is_pruned():
         assert pm.gate.exit_cooldown_until("churny_tok") is None
 
 
-def test_ev_convergence_triggered():
-    pm, bridge, executor = _make_pm()
-    # pnl within bounds but live_ev below min_hold_ev
-    pos = _pos(pnl_ratio=0.05, live_ev=-0.15, token_id="ev_tok")
-    executor.get_open_positions.side_effect = [[pos], []]
-    executor.sell_position.return_value = SOLD_ALL
-
-    log_levels = []
-    pm.manage_portfolio(lambda level, *a, **kw: log_levels.append(level))
-
-    executor.sell_position.assert_called_once()
-    assert "EV-CONVERGENCE" in log_levels
-
-
 def test_no_exit_within_bounds():
     pm, bridge, executor = _make_pm()
-    pos = _pos(pnl_ratio=0.10, live_ev=0.0, token_id="fine_tok")
+    pos = _pos(pnl_ratio=0.10, live_ev=-0.50, token_id="fine_tok")
     executor.get_open_positions.return_value = [pos]
+    _bid(executor, 0.44)  # +10%
 
     pm.manage_portfolio(lambda *a, **kw: None)
 
@@ -306,6 +290,7 @@ def test_legacy_arbitrage_position_is_skipped_entirely(ledger):
     _enter(ledger, "crypto_tok", asset_type="Crypto::BTCUSDT")
     executor.get_open_positions.side_effect = [[arb_pos, crypto_pos], []]
     executor.sell_position.return_value = SOLD_ALL
+    _bid(executor, 0.50)
 
     log_calls = []
     pm.manage_portfolio(lambda level, asset_type, token_id, payload: log_calls.append((level, token_id)))
@@ -437,6 +422,7 @@ def test_dead_position_retry_cap_spans_cull_swap_and_rule_exits(ledger):
     _enter(ledger, "dead_tok", post_prob=0.50)
     executor.get_open_positions.return_value = [_pos(pnl_ratio=-1.0, token_id="dead_tok")]
     executor.sell_position.return_value = False
+    _bid(executor, 0.01)
     def noop(*a, **kw):
         return None
 

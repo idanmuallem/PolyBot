@@ -240,10 +240,11 @@ The pipeline filters markets through several gates before executing:
 
 ### 4. Position Management
 
-Open positions are monitored each cycle. A position is closed when:
-- PnL reaches `TAKE_PROFIT_PCT` (default +20%)
-- PnL falls below `STOP_LOSS_PCT` (default -50%)
-- EV drops below `MIN_HOLD_EV` (default -0.10) on re-evaluation
+Open positions are monitored each cycle. PnL is measured on the held token's best bid (the price it could be sold at now); a position with no bid is not checked that cycle. A position is closed when:
+- PnL reaches `TAKE_PROFIT_PCT` (default +25%)
+- PnL falls to `STOP_LOSS_PCT` (default -25%)
+
+Every exit, take-profit included, blocks re-entry into that market for 24 hours.
 
 Separately, a **drawdown circuit breaker** tracks each wallet's peak equity: if current equity falls more than `MAX_DRAWDOWN_PCT` (default 20%) below that peak, new trade entries pause (existing positions still get managed/exited normally) until equity recovers.
 
@@ -328,9 +329,8 @@ MAX_BET_SIZE_USD=3.0
 MIN_TRADING_BALANCE=5.0
 
 # Position exit thresholds
-TAKE_PROFIT_PCT=0.20
-STOP_LOSS_PCT=-0.50
-MIN_HOLD_EV=-0.10
+TAKE_PROFIT_PCT=0.25
+STOP_LOSS_PCT=-0.25
 
 # Market filter
 MIN_TTE_MINUTES=60
@@ -549,9 +549,8 @@ Required GitHub secrets: `AWS_ROLE_ARN`, ECR repository URL, EC2 instance ID.
 | `DAILY_LIMIT_USD` | `5.0` | Maximum USD to spend per day |
 | `MAX_BET_SIZE_USD` | `3.0` | Maximum single trade size in USD |
 | `MIN_TRADING_BALANCE` | `5.0` | Minimum wallet balance to allow new trades |
-| `TAKE_PROFIT_PCT` | `0.20` | Close position at +20% PnL |
-| `STOP_LOSS_PCT` | `-0.50` | Close position at -50% PnL |
-| `MIN_HOLD_EV` | `-0.10` | Close position if re-evaluated EV drops below this |
+| `TAKE_PROFIT_PCT` | `0.25` | Close position at +25% PnL on the best bid |
+| `STOP_LOSS_PCT` | `-0.25` | Close position at -25% PnL on the best bid |
 | `ENGINE_LOOP_DELAY` | `2.0` | Seconds between scan cycles |
 | `TRADES_DB_PATH` | `/app/trades.db` | SQLite database path (single-wallet mode). Also derives the paper trading data directory as `<parent of this path>/paper_trading` (e.g. `/app/paper_trading`) — must line up with whatever host directory is volume-mounted to that container path, or paper positions/balance/token map won't survive a redeploy |
 | `WALLET_CONFIG_PATH` | — | Path to a wallet `config.json`; if set, overrides `.env`-based config for that wallet |

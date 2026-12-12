@@ -167,6 +167,9 @@ def _portfolio(tmp_path, positions, dry_run=True):
     executor.venue.settles_resolutions = executor.venue.snapshots_equity = dry_run
     executor.get_open_positions.return_value = positions
     executor.get_balance.return_value = 100.0
+    # Each held token's best bid is its mark (exits are judged on the bid).
+    marks = {p.token_id: p.current_price for p in positions}
+    executor.venue.best_bid.side_effect = marks.get
     bridge = DataBridge()
     bridge.current_balance = 100.0
     pm = PortfolioManager(bridge=bridge, executor=executor, config=config, db_path=db, ledger=ledger)

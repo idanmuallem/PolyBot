@@ -59,7 +59,6 @@ def test_config_from_file_matches_expected_values(tmp_path):
         "min_trading_balance": 5.0,
         "take_profit_pct": 0.25,
         "stop_loss_pct": -0.4,
-        "min_hold_ev": -0.1,
         "loop_delay_seconds": 3.0,
         "max_daily_trades": 12,
         "min_tte_minutes": 60,

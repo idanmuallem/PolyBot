@@ -187,6 +187,16 @@ def test_sell_with_an_unreadable_book_still_posts_and_prices_at_the_floor():
     assert (sale.shares, sale.price) == (10.0, 0.50)
 
 
+@pytest.mark.parametrize("bids, best", [
+    (((0.50, 100.0), (0.55, 4.0), (0.40, 100.0)), 0.55),
+    ((), None),
+    (RuntimeError("down"), None),
+])
+def test_best_bid_is_the_books_highest_bid_or_none(bids, best):
+    """Same contract as tests/unit/test_venue_contract.py's best-bid tests."""
+    assert _venue(StubClobClient(bids=bids)).best_bid("btc-yes") == best
+
+
 @pytest.mark.parametrize("status", [RuntimeError("down"), "delayed"])
 def test_sell_whose_fill_cant_be_read_hands_back_the_order(status):
     client = StubClobClient(order_response={"orderID": "s1"})

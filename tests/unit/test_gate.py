@@ -108,7 +108,7 @@ def test_no_ledger_holds_nothing():
 
 # ── Post-exit cooldown ───────────────────────────────────────────────────────
 
-def _sold(gate, token_id, reason="EV-CONVERGENCE"):
+def _sold(gate, token_id, reason="STOP-LOSS"):
     gate.record_exit_attempt(SimpleNamespace(token_id=token_id), sold=True, reason=reason)
 
 
@@ -124,9 +124,9 @@ def test_refuses_inside_the_post_exit_cooldown_on_either_token(ledger):
 
 
 @pytest.mark.parametrize("reason", [
-    "STOP-LOSS", "EV-CONVERGENCE", "PORTFOLIO-CULL", "OPPORTUNITY-SWAP",
+    "TAKE-PROFIT", "STOP-LOSS", "PORTFOLIO-CULL", "OPPORTUNITY-SWAP",
 ])
-def test_every_loss_type_exit_starts_a_24h_cooldown(ledger, reason):
+def test_every_exit_starts_a_24h_cooldown(ledger, reason):
     gate = Gate(ledger)
     with freeze_time("2026-06-02T00:00:00+00:00"):
         _sold(gate, "tok1", reason)
@@ -138,14 +138,6 @@ def test_every_loss_type_exit_starts_a_24h_cooldown(ledger, reason):
         assert isinstance(gate.can_enter(_market()), Ok)
 
 
-def test_take_profit_exit_starts_no_cooldown(ledger):
-    """A profitable exit means the model was right about the market, so
-    re-entering it is a legitimate trade, not churn."""
-    gate = Gate(ledger)
-    _sold(gate, "tok1", "TAKE-PROFIT")
-    assert gate.exit_cooldown_until("tok1") is None
-
-
 def test_failed_exit_starts_no_cooldown(ledger):
     gate = Gate(ledger)
     gate.record_exit_attempt(SimpleNamespace(token_id="tok1"), sold=False, reason="STOP-LOSS")
@@ -153,7 +145,7 @@ def test_failed_exit_starts_no_cooldown(ledger):
 
 
 def test_buy_exit_rebuy_churn_is_refused_until_the_cooldown_ends(ledger):
-    """Regression (8e9b2d5): after a loss-type exit, an oscillating EV
+    """Regression (8e9b2d5): after an exit, an oscillating EV
     estimate re-bought the market it had just sold. The position is closed,
     so only the cooldown stands between exit and re-buy."""
     gate = Gate(ledger)
@@ -162,7 +154,7 @@ def test_buy_exit_rebuy_churn_is_refused_until_the_cooldown_ends(ledger):
         _buy(ledger, "tok1", "YES")
         assert gate.can_enter(_market()).reason == "already_owned_in_portfolio"
 
-        ledger.record_exit(token_id="tok1", shares=10.0, price=0.30, reason="EV-CONVERGENCE", venue="paper")
+        ledger.record_exit(token_id="tok1", shares=10.0, price=0.30, reason="STOP-LOSS", venue="paper")
         _sold(gate, "tok1")
         assert gate.can_enter(_market()).reason == "exit_cooldown"
 

@@ -306,6 +306,11 @@ class Venue(Protocol):
         LimitOrder when it was accepted but its fill can't be read yet (read
         it with poll_limit_orders())."""
 
+    def best_bid(self, token_id: str) -> Optional[float]:
+        """The highest bid on *token_id*'s book: the price a held share could
+        be sold at now, which exits are judged on. None when there is no bid
+        (an empty book, a closed or unknown market, a failed read)."""
+
     def place_limit_buy(
         self, market: MarketRef, side: str, usd: float, limit_price: float,
         shares: Optional[float] = None, log_func: Optional[Callable] = None,

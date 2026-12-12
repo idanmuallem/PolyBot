@@ -358,6 +358,45 @@ def test_a_limit_buy_whose_fee_does_not_fit_in_cash_does_not_fill(venue_and_exch
     assert venue.open_positions() == []
 
 
+# -- best bid -------------------------------------------------------------------
+# Exits are judged on the price a held token could be sold at: its best bid.
+
+def test_best_bid_is_the_held_tokens_highest_bid(venue_and_exchange):
+    venue, exchange = venue_and_exchange
+    exchange.list_market(BTC, yes_price=0.40)
+    venue.buy(BTC, "NO", 30.0)  # NO trades at 0.60
+
+    exchange.set_bid(BTC, "NO", 0.55)
+
+    assert venue.best_bid("btc-no") == pytest.approx(0.55)
+
+
+def test_best_bid_is_none_when_the_book_has_no_bid(venue_and_exchange):
+    venue, exchange = venue_and_exchange
+    exchange.list_market(BTC, yes_price=0.40)
+    venue.buy(BTC, "YES", 20.0)
+
+    exchange.set_bid(BTC, "YES", None)
+
+    assert venue.best_bid("btc-yes") is None
+
+
+def test_best_bid_of_an_unknown_token_is_none(venue_and_exchange):
+    venue, _ = venue_and_exchange
+    assert venue.best_bid("never-seen-token") is None
+
+
+def test_a_sale_fills_at_the_bid_not_the_mark(venue_and_exchange):
+    venue, exchange = venue_and_exchange
+    exchange.list_market(BTC, yes_price=0.40)
+    venue.buy(BTC, "YES", 20.0)  # 50 shares
+    exchange.set_bid(BTC, "YES", 0.30)
+
+    assert venue.sell("btc-yes", 50.0).shares == pytest.approx(50.0)
+
+    assert venue.cash() == pytest.approx(980.0 + 15.0)
+
+
 def test_a_sale_never_goes_below_its_floor(venue_and_exchange):
     venue, exchange = venue_and_exchange
     exchange.list_market(BTC, yes_price=0.50)
