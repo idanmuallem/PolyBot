@@ -52,7 +52,7 @@ def _make_pipeline(tmp_path, max_drawdown_pct=0.20):
     )
     pipeline = SequentialTradingPipeline(ctx=ctx, log_func=lambda *a, **kw: None, delay=0.01)
 
-    pipeline._stage_hunt = AsyncMock(return_value=None)
+    pipeline._stage_hunt = AsyncMock(return_value=[])
     pipeline.portfolio_manager.manage_portfolio = MagicMock()
     return pipeline, venue, ctx
 

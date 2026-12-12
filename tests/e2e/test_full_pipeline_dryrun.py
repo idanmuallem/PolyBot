@@ -47,7 +47,7 @@ _DRY_CONFIG = TradingConfig(
     private_key="",
     proxy_address="",
     # This test exercises generic pipeline plumbing (DRY-RUN/AUTO-TRADE/TRACK
-    # firing, budget tracking, cooldown caching) with numbers tuned against
+    # firing, budget tracking) with numbers tuned against
     # the brain's raw fair value (entry_k=1.0 trusts the brain fully) — see
     # test_full_pipeline_loop_dry_run_anchored below for the market-anchored path.
     entry_k=1.0,
@@ -63,7 +63,6 @@ async def test_single_pipeline_loop_dry_run(tmp_path):
       - AUTO-TRADE log entry exists (Bug #1 regression: no NameError)
       - TRACK log entry has "fair", "ev", "bet_usd", "side" keys
       - total_spent_today increases
-      - market is added to seen_markets cooldown cache
     """
     bridge = DataBridge()
     bridge.current_balance = 100.0
@@ -106,7 +105,7 @@ async def test_single_pipeline_loop_dry_run(tmp_path):
 
     with patch.object(TradeExecutor, "get_open_positions", return_value=[]), \
          patch.object(TradeExecutor, "get_balance", return_value=100.0), \
-         patch.object(CryptoHunter, "hunt", return_value=sample_market), \
+         patch.object(CryptoHunter, "hunt", return_value=[sample_market]), \
          patch.object(CryptoHunter, "get_live_truth", return_value=97_000.0):
 
         _wire_ctx(ctx, spy_log)
@@ -131,10 +130,7 @@ async def test_single_pipeline_loop_dry_run(tmp_path):
     # 3. Budget was spent
     assert pipeline.account.snapshot().spent_today > 0, "total_spent_today should be > 0"
 
-    # 4. Market was cached as seen
-    assert "tok_btc" in pipeline.hunter.seen_markets
-
-    # 5. TRACK entry has required payload keys
+    # 4. TRACK entry has required payload keys
     track_entries = [c for c in log_calls if c["level"] == "TRACK"]
     assert track_entries, "No TRACK entry found"
     track_payload = track_entries[0]["payload"]
@@ -216,7 +212,7 @@ async def test_full_pipeline_loop_dry_run_anchored(tmp_path):
 
     with patch.object(TradeExecutor, "get_open_positions", return_value=[]), \
          patch.object(TradeExecutor, "get_balance", return_value=100.0), \
-         patch.object(CryptoHunter, "hunt", return_value=sample_market), \
+         patch.object(CryptoHunter, "hunt", return_value=[sample_market]), \
          patch.object(CryptoHunter, "get_live_truth", return_value=93_000.0):
 
         _wire_ctx(ctx, spy_log)

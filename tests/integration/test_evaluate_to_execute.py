@@ -238,7 +238,7 @@ def test_exit_cooldown_expires_after_window():
 # ── Stage 3: _stage_risk_and_budget ──────────────────────────────────────────
 
 @freeze_time("2026-06-02T00:00:00+00:00")
-def test_stage_risk_rejects_low_ev():
+def test_stage_rank_rejects_low_ev():
     pipeline, bridge, log_calls = _make_pipeline()
     market = _market(price=0.50)
     mock_hunter = MagicMock()
@@ -248,10 +248,8 @@ def test_stage_risk_rejects_low_ev():
     with patch("brains.crypto.HybridCryptoBrain._calculate_probability", return_value=0.55):
         candidate = pipeline._stage_evaluate_ev(market, mock_hunter)
 
-    # Either rejected in stage_evaluate (not tradable) or stage_risk
-    if candidate is not None:
-        approved_bet, risk_ctx = pipeline._stage_risk_and_budget(candidate)
-        assert approved_bet == 0.0
+    assert pipeline._stage_rank([candidate]) == []
+    assert log_calls[-1] == "REJECTED"
 
 
 @freeze_time("2026-06-02T00:00:00+00:00")

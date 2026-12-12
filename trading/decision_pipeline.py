@@ -1,10 +1,12 @@
 """Central sequential trading pipeline.
 
 Pipeline order per loop:
-1. Hunt   — find active markets via PolymarketScannerHunter
-2. Evaluate — compute fair value, EV, side (YES/NO)
-3. Risk & Budget — position sizing, portfolio optimization, cash guards
+1. Hunt   — find every active market via PolymarketScannerHunter
+2. Evaluate — compute fair value, EV, side (YES/NO) for each; keep those
+   clearing MIN_EV, best EV first
+3. Risk & Budget — the Stake, portfolio optimization, cash guards
 4. Execute — submit order via TradeExecutor
+Steps 3-4 repeat per candidate until the budget, trade count or cash runs out.
 """
 
 import asyncio
@@ -147,9 +149,8 @@ class SequentialTradingPipeline:
         self.account.refresh()
 
     def _reject(self, level: str, candidate: CandidateTrade, payload: dict):
-        """Log a rejection, cool down the market, and signal the pipeline to skip."""
+        """Log a rejection and signal the pipeline to skip the candidate."""
         self.log_func(level, candidate.asset_type, candidate.token_id, payload)
-        self.hunter.add_to_cooldown(candidate.token_id)
         return 0.0, None
 
     @staticmethod
@@ -166,36 +167,54 @@ class SequentialTradingPipeline:
             "correlation_exposure": round(candidate.correlation_exposure, 4),
         }
 
-    async def _stage_hunt(self):
-        """Run market discovery off the event loop.
+    async def _stage_hunt(self) -> list:
+        """Run market discovery off the event loop: every (market, hunter)
+        found this tick.
 
-        get_active_markets() does up to 30 synchronous HTTP round-trips
-        (see PolymarketScannerHunter.get_active_markets / CryptoHunter.hunt)
-        — calling it directly would block this coroutine's single-threaded
-        event loop for the whole scan, starving every other stage (including
-        every other stage) until it returns. asyncio.to_thread
-        runs it on a worker thread instead, so the loop stays free.
+        get_active_markets() does synchronous HTTP round-trips (Gamma pages,
+        spot/vol per asset; see CryptoHunter.hunt) — calling it directly
+        would block this coroutine's single-threaded event loop for the
+        whole scan. asyncio.to_thread runs it on a worker thread instead,
+        so the loop stays free.
         """
         t0 = time.monotonic()
-        market, hunter = await asyncio.to_thread(self.hunter.get_active_markets, self.log_func)
+        found = await asyncio.to_thread(self.hunter.get_active_markets, self.log_func)
         elapsed = time.monotonic() - t0
-        self.log_func("HUNT-TIMING", "Pipeline", "", {"elapsed_s": round(elapsed, 1)})
+        self.log_func("HUNT-TIMING", "Pipeline", "", {"elapsed_s": round(elapsed, 1), "markets": len(found)})
 
-        if not market or not hunter:
+        if not found:
             self.bridge.status = "No markets found. Waiting..."
-            return None
-        return market, hunter
+        return found
+
+    def _stage_rank(self, candidates: list) -> list:
+        """The candidates that clear MIN_EV (the one entry threshold), best
+        EV first. Those that fail it are logged and dropped."""
+        ranked = []
+        for candidate in candidates:
+            if candidate.final_ev < self.min_ev_threshold:
+                self._reject("REJECTED", candidate, {
+                    "market_name": candidate.question,
+                    "reason": "EV below dynamic threshold",
+                    "ev_yes": round(candidate.ev_yes, 4),
+                    "ev_no": round(candidate.ev_no, 4),
+                    "side": candidate.side,
+                    "ev": round(candidate.final_ev, 4),
+                    "threshold": self.min_ev_threshold,
+                    **self._analytics_log_fields(candidate),
+                })
+                continue
+            ranked.append(candidate)
+        return sorted(ranked, key=lambda c: c.final_ev, reverse=True)
+
+    def _entries_exhausted(self) -> bool:
+        """No further entry can go through this tick: cash is gone, or the
+        Account refuses the next Stake (budget spent, trade count reached)."""
+        return self.account.cash < self.safe_minimum or isinstance(self.account.reserve(), Refused)
 
     def _stage_evaluate_ev(self, market, hunter) -> CandidateTrade | None:
         token_id = str(getattr(market, "market_id", "") or "")
         asset_type = str(getattr(market, "asset_type", "") or "")
         question = str(getattr(market, "market_name", "") or getattr(market, "question", ""))
-
-        # Every market gets one look per cooldown window. Period. Every exit
-        # path below used to call add_to_cooldown() individually and at
-        # least one (live_truth unavailable) forgot to - doing it once here,
-        # unconditionally, before any evaluation begins, replaces all of them.
-        self.hunter.add_to_cooldown(token_id)
 
         # Already held (YES or NO side, per the Ledger) or inside the
         # post-exit cooldown: see trading/gate.py.
@@ -319,18 +338,6 @@ class SequentialTradingPipeline:
                 "minimum_required_cash": round(self.safe_minimum, 4),
             })
             return 0.0, None
-
-        if candidate.final_ev < self.min_ev_threshold:
-            return self._reject("REJECTED", candidate, {
-                "market_name": candidate.question,
-                "reason": "EV below dynamic threshold",
-                "ev_yes": round(candidate.ev_yes, 4),
-                "ev_no": round(candidate.ev_no, 4),
-                "side": candidate.side,
-                "ev": round(candidate.final_ev, 4),
-                "threshold": self.min_ev_threshold,
-                **self._analytics_log_fields(candidate),
-            })
 
         if candidate.entry_price < PRICE_FLOOR or candidate.entry_price > PRICE_CEILING:
             return self._reject("FILTERED", candidate, {
@@ -514,8 +521,6 @@ class SequentialTradingPipeline:
                 "tte_days": round(float(getattr(candidate, "tte_days", 0.0)), 4),
             })
 
-        self.hunter.add_to_cooldown(candidate.token_id)
-
     async def run_forever(self):
         while True:
             await asyncio.sleep(self.loop_delay)
@@ -524,7 +529,9 @@ class SequentialTradingPipeline:
     async def tick(self):
         """One engine loop iteration: mode switch, sync, resolution and exits
         (PortfolioManager), the end-of-tick step (settle, reconcile, publish
-        status), then new entries (unless paused)."""
+        status), then new entries (unless paused): every market found is
+        evaluated, and those clearing MIN_EV are entered best-EV-first until
+        the Account refuses (budget, trade count) or cash runs out."""
         self.account.daily_reset(self.clock())
 
         self._apply_mode_request()
@@ -539,20 +546,14 @@ class SequentialTradingPipeline:
         if account.drawdown_paused:
             return  # circuit breaker: skip new-entry scanning/execution below
 
-        stage1 = await self._stage_hunt()
-        if not stage1:
-            return
-
-        market, hunter = stage1
-        candidate = self._stage_evaluate_ev(market, hunter)
-        if candidate is None:
-            return
-
-        approved_bet, risk_context = self._stage_risk_and_budget(candidate)
-        if approved_bet <= 0.0 or risk_context is None:
-            return
-
-        self._stage_execute(candidate, approved_bet, risk_context)
+        found = await self._stage_hunt()
+        evaluated = [self._stage_evaluate_ev(market, hunter) for market, hunter in found]
+        for candidate in self._stage_rank([c for c in evaluated if c is not None]):
+            approved_bet, risk_context = self._stage_risk_and_budget(candidate)
+            if approved_bet > 0.0 and risk_context is not None:
+                self._stage_execute(candidate, approved_bet, risk_context)
+            if self._entries_exhausted():
+                break
 
 
 def _parse_utc(stamp: str) -> Optional[datetime]:
