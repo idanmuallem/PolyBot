@@ -82,7 +82,6 @@ async def test_a_partly_filled_sale_records_only_what_sold(tmp_path):
 
     assert [s["shares"] for s in _sales(ctx)] == [4.0]
     assert _held(ctx) == [6.0]
-    assert live.resting_order_ids() == []
 
 
 @pytest.mark.asyncio

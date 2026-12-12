@@ -32,7 +32,6 @@ def live_fake(cash: float = 1000.0) -> FakeVenue:
     venue.name = "live"
     venue.settles_resolutions = False  # settles on-chain
     venue.snapshots_equity = False
-    venue.fills_and_kills = False      # a part-filled order keeps resting
     return venue
 
 
@@ -164,7 +163,7 @@ def make_tick_pipeline(
     def log_func(level, asset_type, token_id, payload):
         rows.append((level, token_id, payload))
 
-    ctx.executor = TradeExecutor(config=config, venue=ctx.venues[active], ledger=ctx.ledger)
+    ctx.executor = TradeExecutor(config=config, venue=ctx.venues[active])
     if hunters is not None:
         scanner = PolymarketScannerHunter(bridge=bridge, executor=ctx.executor, config=config, hunters=hunters)
     ctx.scanner = scanner or QuietScanner()

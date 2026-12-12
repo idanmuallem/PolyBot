@@ -15,7 +15,7 @@ tests/unit/test_venue_contract.py; ClobVenue is tested against a stub client.
 Each adapter has a name, "paper" or "live": which one the engine trades on
 is the trading mode. The name only tags and labels; where Dry run and Live
 run behave differently, the difference is a Venue property
-(settles_resolutions, snapshots_equity, fills_and_kills), so no caller
+(settles_resolutions, snapshots_equity), so no caller
 branches on the name.
 """
 
@@ -93,8 +93,7 @@ SHARE_TOLERANCE = 0.02
 
 @dataclass(frozen=True)
 class LimitOrder:
-    """A limit order as handed back by Venue.place_limit_buy(), by buy() where
-    buys rest on the book, or by sell() while its fill is unread.
+    """A sell order as handed back by Venue.sell() while its fill is unread.
 
     id is unique per venue; token_id is the token the order trades. details
     is adapter-private data needed to poll the order later.
@@ -188,23 +187,6 @@ def report_resolution(
             logger.warning(f"on_resolved failed for {resolution.token_id}: {exc}")
 
 
-def log_placement_failed(
-    log_func: Optional[Callable], token_id: str, reason: str, **detail: Any,
-) -> None:
-    """The EXECUTION-ERROR row a venue writes when a limit order can't be placed."""
-    if log_func is not None:
-        log_func("EXECUTION-ERROR", "Portfolio", token_id, {"reason": reason, **detail})
-
-
-def order_is_done(venue: "Venue", cancelled: bool, filled: float, ordered: float) -> bool:
-    """Whether a limit order of *ordered* shares can fill no further, given
-    that a cancel of it answered *cancelled* and it then read *filled*. A
-    cancel that failed proves nothing: the order may still be resting."""
-    if cancelled or filled >= ordered - SHARE_TOLERANCE:
-        return True
-    return venue.fills_and_kills and filled > 0
-
-
 def whole_cent_shares(usd: float, price: Optional[float]) -> Optional[float]:
     """Shares *usd* buys at *price*, floored to whole cents of a share (so
     never over budget); None without a price. The one share-rounding rule:
@@ -248,12 +230,10 @@ class Venue(Protocol):
     open_positions(), which raises PositionsUnavailable when it can't read
     them, because an empty list would say "nothing held".
 
-    buy/sell take the caller's per-share *price* for the side traded (live
-    orders are limit orders at that price; paper fills ignore it) and an
+    buy/sell take the caller's per-share *price* for the side traded and an
     optional *log_func* for the venue's own order rows (DRY-RUN for paper,
     LIVE-TRADE / SELL for live). Those rows use "Portfolio" as asset type.
-    The same goes for limit orders: a venue logs its own placement failure
-    (EXECUTION-ERROR) and, if it has any, its cancel rows.
+    Both are fill-and-kill on every venue: nothing is left resting.
     """
 
     name: str  # "paper" or "live": the Ledger's venue tag
@@ -265,10 +245,6 @@ class Venue(Protocol):
     # True where nothing outside the engine records the account's equity
     # curve (paper), so the engine snapshots it (paper_snapshots).
     snapshots_equity: bool
-    # True where a limit order's first fill closes it, whatever is left
-    # unfilled (paper). False where the rest stays on the book until
-    # cancelled (live).
-    fills_and_kills: bool
 
     def cash(self) -> float:
         """Deployable cash."""
@@ -280,12 +256,11 @@ class Venue(Protocol):
     def buy(
         self, market: MarketRef, side: str, usd: float,
         price: Optional[float] = None, log_func: Optional[Callable] = None,
-    ) -> "bool | LimitOrder":
-        """Buy *usd* worth of *side*. Falsy unless the order landed: True
-        when it filled there and then, or the resting LimitOrder where the
-        venue's buys rest on the book (live: a GTC order, accepted but not
-        yet known to be filled). That order is followed with
-        poll_limit_orders() / cancel_limit_order() like any other."""
+    ) -> float:
+        """Buy up to *usd* worth of *side*, fill-and-kill, limited at *price*
+        (the side's Executable price; None: no limit): what the book offers
+        at or below it fills now, the rest is killed. The shares filled:
+        all, part, or 0.0 when nothing filled or the order was refused."""
 
     def sell(
         self, token_id: str, shares: float,
@@ -305,31 +280,10 @@ class Venue(Protocol):
         be sold at now, which exits are judged on. None when there is no bid
         (an empty book, a closed or unknown market, a failed read)."""
 
-    def place_limit_buy(
-        self, market: MarketRef, side: str, usd: float, limit_price: float,
-        shares: Optional[float] = None, log_func: Optional[Callable] = None,
-    ) -> Optional[LimitOrder]:
-        """Place a resting limit buy of *usd* (or *shares*, where the venue
-        orders by share count) at *limit_price*. None if it couldn't be
-        placed; the venue logs why (EXECUTION-ERROR) to log_func."""
-
     def poll_limit_orders(self, orders: Sequence[LimitOrder]) -> Dict[Any, float]:
-        """Advance pending limit orders against the book; return shares matched
-        per order id (bought, or sold for a sell order). An order whose status
-        can't be read is left out (unknown is not zero)."""
-
-    def cancel_limit_order(self, order: LimitOrder, log_func: Optional[Callable] = None) -> bool:
-        """Cancel a still-pending order. True means its remainder is
-        cancelled, so what it reads as filled from now on is final: this call
-        did it, or the venue reports it already done (live: by the exchange
-        when the market resolved, or by an earlier call of ours). False
-        otherwise, including a repeat call where the venue keeps no such
-        record (paper)."""
-
-    def fill_fee(self, order: LimitOrder, shares: float) -> float:
-        """Fees in USD on the *shares* a limit order filled, on top of
-        their price: the market's FeeSchedule (core/fees.py) at the
-        order's limit price."""
+        """Shares matched per order id, for sell orders whose fill sell()
+        could not read. An order whose status can't be read is left out
+        (unknown is not zero)."""
 
     def resolve_closed_markets(
         self,

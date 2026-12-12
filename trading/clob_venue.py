@@ -1,9 +1,8 @@
 """ClobVenue: the live Venue adapter over py_clob_client + the Data API.
 
-A behaviour-preserving move of the executor's former live code paths:
-orders are limit orders posted to the Polymarket CLOB at the caller's
-price, cash is the CLOB collateral balance, and open positions come from
-the Data API for the proxy wallet.
+Orders are fill-and-kill limit orders posted to the Polymarket CLOB at the
+caller's price, cash is the CLOB collateral balance, and open positions
+come from the Data API for the proxy wallet.
 
 Build one with ClobVenue.from_config(); it raises ClobUnavailable when no
 usable client can be built, so Live run fails at startup instead of
@@ -19,11 +18,10 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 import requests
 from eth_utils import to_checksum_address
 
-from core.fees import fee_schedule_or_assumed
 from core.models import Position
 from trading.venue import (
     LimitOrder, MarketRef, PositionsUnavailable, SellFill, bid_average,
-    log_placement_failed, normalize_side, whole_cent_shares,
+    normalize_side, whole_cent_shares,
 )
 
 try:
@@ -52,9 +50,6 @@ logger = logging.getLogger(__name__)
 CLOB_HOST = "https://clob.polymarket.com"
 POLYGON_CHAIN_ID = 137
 DATA_API_POSITIONS_URL = "https://data-api.polymarket.com/positions?user={user}"
-# Order statuses that say the CLOB itself took the order off the book. EXPIRED
-# is not in the documented list; it is here so an expired order can't stick.
-_CANCELLED_STATUSES = frozenset({"CANCELED", "CANCELED_MARKET_RESOLVED", "EXPIRED"})
 
 
 class ClobUnavailable(RuntimeError):
@@ -108,7 +103,6 @@ class ClobVenue:
     name = "live"
     settles_resolutions = False
     snapshots_equity = False
-    fills_and_kills = False
 
     def __init__(self, client: Any, proxy_address: Optional[str], http_get: Callable = requests.get):
         self.client = client
@@ -203,20 +197,23 @@ class ClobVenue:
     def buy(
         self, market: MarketRef, side: str, usd: float,
         price: Optional[float] = None, log_func: Optional[Callable] = None,
-    ) -> "LimitOrder | bool":
-        """Post a limit BUY for *usd* worth of *side* at *price* (the side's
-        per-share price): the resting order, or False if it was refused.
+    ) -> float:
+        """Post a fill-and-kill BUY of what *usd* buys of *side* at *price*
+        (the limit): the shares the CLOB matched, read from the order's
+        status; 0.0 when it matched nothing, was refused, or its fill can't
+        be read (then the reconcile shows any holding as drift).
         LIVE-TRADE / LIVE-TRADE-ERROR rows go to log_func."""
         log = log_func or _no_log
         execution_side = normalize_side(side)
         token_id = market.token_for(execution_side)
         if not price or float(price) <= 0:
             logger.warning(f"[LIVE] No price for {token_id} -- not placing a buy")
-            return False
+            return 0.0
         shares = whole_cent_shares(usd, price)
 
         order_resp = self._submit_order(token_id, float(price), BUY, shares)
-        if not is_valid_order_response(order_resp):
+        order_id = _order_id(order_resp) if is_valid_order_response(order_resp) else None
+        if order_id is None:  # without an id the fill couldn't be read
             error_payload = {
                 "error": "order_rejected_or_unconfirmed",
                 "response": order_resp, "side": execution_side,
@@ -224,13 +221,23 @@ class ClobVenue:
             }
             logger.error(f"LIVE order rejected: {error_payload}")
             log("LIVE-TRADE-ERROR", "Portfolio", token_id, error_payload)
-            return False
+            return 0.0
+
+        filled = self.poll_limit_orders([LimitOrder(id=order_id, token_id=token_id)]).get(order_id)
+        if filled is None:
+            error_payload = {
+                "error": "fill_unread", "response": order_resp, "side": execution_side,
+                "price": float(price), "shares": shares,
+            }
+            logger.error(f"LIVE buy fill unread: {error_payload}")
+            log("LIVE-TRADE-ERROR", "Portfolio", token_id, error_payload)
+            return 0.0
 
         log("LIVE-TRADE", "Portfolio", token_id, {
             "success": True, "response": order_resp,
-            "side": execution_side, "price": float(price),
+            "side": execution_side, "price": float(price), "shares": filled,
         })
-        return LimitOrder(id=_order_id(order_resp), token_id=token_id)
+        return filled
 
     def sell(
         self, token_id: str, shares: float,
@@ -257,7 +264,7 @@ class ClobVenue:
         if bids is not None and not any(bid >= floor for bid, _size in bids):
             return SellFill(0.0, floor)
 
-        order_resp = self._submit_order(token_id, floor, SELL, float(shares), OrderType.FAK)
+        order_resp = self._submit_order(token_id, floor, SELL, float(shares))
         order_id = _order_id(order_resp) if is_valid_order_response(order_resp) else None
         if order_id is None:  # without an id the fill couldn't be read
             error_payload = {
@@ -285,27 +292,6 @@ class ClobVenue:
         bids = self._bids(str(token_id))
         return max((price for price, _size in bids), default=None) if bids else None
 
-    def place_limit_buy(
-        self, market: MarketRef, side: str, usd: float, limit_price: float,
-        shares: Optional[float] = None, log_func: Optional[Callable] = None,
-    ) -> Optional[LimitOrder]:
-        """Post a limit BUY of *shares* (default: what *usd* buys) at
-        *limit_price*. A rejection is logged as EXECUTION-ERROR with the
-        CLOB's response."""
-        token_id = market.token_for(side)
-        if shares is None:
-            shares = whole_cent_shares(usd, limit_price) or 0.0
-        order_resp = self._submit_order(token_id, float(limit_price), BUY, float(shares))
-        order_id = _order_id(order_resp) if is_valid_order_response(order_resp) else None
-        if order_id is None:
-            logger.warning(f"[LIVE] Limit buy for {token_id} not accepted: {order_resp}")
-            log_placement_failed(log_func, token_id, "order_placement_failed", response=order_resp)
-            return None
-        return LimitOrder(id=order_id, token_id=token_id, details={
-            "limit_price": float(limit_price),
-            "fee_schedule": fee_schedule_or_assumed(market.fee_schedule, token_id),
-        })
-
     def poll_limit_orders(self, orders: Sequence[LimitOrder]) -> Dict[Any, float]:
         """Shares matched so far per order (the CLOB's size_matched). An
         order whose status can't be read, or that the CLOB has delayed (not
@@ -321,32 +307,6 @@ class ClobVenue:
                     and any(status.get(k) is not None for k in keys)):
                 filled[order.id] = _pick_float(status, *keys)
         return filled
-
-    def fill_fee(self, order: LimitOrder, shares: float) -> float:
-        """The CLOB's order status carries no fee amount, so this applies
-        the market's fee schedule. (/fee-rate's base_fee is a flag, not a
-        rate: see issue #49.)"""
-        return order.details["fee_schedule"].fee(order.details["limit_price"], shares)
-
-    def cancel_limit_order(self, order: LimitOrder, log_func: Optional[Callable] = None) -> bool:
-        """Cancel a resting order. When the call fails or the CLOB answers
-        that it did not cancel it (not_canceled), the order's status decides:
-        True if it is already cancelled (by the exchange when its market
-        resolved, say), False otherwise or when the status can't be read.
-        CANCEL (with the CLOB's response) or CANCEL-ERROR rows go to
-        log_func, keyed by order id."""
-        log = log_func or _no_log
-        try:
-            resp = self.client.cancel(order.id)
-        except Exception as exc:
-            logger.warning(f"[LIVE] Cancel failed for order {order.id}: {exc}")
-            log("CANCEL-ERROR", "Portfolio", str(order.id), {"reason": "cancel_failed", "error": str(exc)})
-            return self._already_cancelled(order)
-        log("CANCEL", "Portfolio", str(order.id), {"response": resp})
-        not_canceled = resp.get("not_canceled") if isinstance(resp, dict) else None
-        if not_canceled and str(order.id) in {str(k) for k in not_canceled}:
-            return self._already_cancelled(order)
-        return True
 
     def resolve_closed_markets(
         self,
@@ -366,13 +326,6 @@ class ClobVenue:
             logger.warning(f"get_order failed for {order_id}: {exc}")
             return None
 
-    def _already_cancelled(self, order: LimitOrder) -> bool:
-        record = self._read_order(order.id)
-        if not isinstance(record, dict):
-            return False
-        status = str(record.get("status") or "").upper().removeprefix("ORDER_STATUS_")
-        return status in _CANCELLED_STATUSES
-
     def _bids(self, token_id: str) -> Optional[List[tuple]]:
         """The book's bids [(price, size)], or None if it can't be read."""
         try:
@@ -382,19 +335,16 @@ class ClobVenue:
             logger.warning(f"[LIVE] Order book read failed for {token_id}: {exc}")
             return None
 
-    def _submit_order(
-        self, token_id: str, price: float, side: str, size: float, order_type: Optional[str] = None,
-    ) -> Any:
-        """Post one limit order (resting until cancelled unless *order_type*
-        says otherwise); the CLOB's response, or None if posting raised."""
+    def _submit_order(self, token_id: str, price: float, side: str, size: float) -> Any:
+        """Post one fill-and-kill limit order: whatever it can't match at
+        *price* there and then is killed, so nothing rests on the book. The
+        CLOB's response, or None if posting raised."""
         try:
             price = round(float(price), 2)
             size = round(float(size), 2)
             logger.info(f"[EXECUTION] Attempting {side} order: {size} shares at ${price}")
             args = OrderArgs(token_id=token_id, price=price, side=side, size=size)
-            if order_type is None:
-                return self.client.create_and_post_order(args)
-            return self.client.post_order(self.client.create_order(args), order_type)
+            return self.client.post_order(self.client.create_order(args), OrderType.FAK)
         except Exception as exc:
             logger.error(f"[LIVE-TRADE-ERROR] {token_id} - {exc}")
             return None

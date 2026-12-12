@@ -158,7 +158,7 @@ PolyBot/
 │   └── clients/                # CCXT and FRED clients
 ├── trading/                    # Execution and risk
 │   ├── decision_pipeline.py    # SequentialTradingPipeline (hunt, evaluate, risk-check, execute)
-│   ├── end_of_tick.py          # End-of-tick step: settle resting entries, reconcile, publish status
+│   ├── end_of_tick.py          # End-of-tick step: reconcile, publish status
 │   ├── account.py              # Cash, drawdown breaker, daily budget
 │   ├── gate.py                 # Entry/exit gate shared with the portfolio manager
 │   ├── executor.py             # TradeExecutor

@@ -49,7 +49,7 @@ def test_buy_yes_spends_cash_and_opens_yes_position(venue_and_exchange):
     exchange.list_market(BTC, yes_price=0.40)
     assert venue.open_positions() == []  # read before the buy, too
 
-    assert venue.buy(BTC, "YES", 20.0) is True
+    assert venue.buy(BTC, "YES", 20.0) == pytest.approx(50.0)
 
     assert venue.cash() == pytest.approx(980.0)
     position = _position(venue, "btc-yes")
@@ -63,7 +63,7 @@ def test_buy_no_trades_the_no_token_at_the_no_price(venue_and_exchange):
     venue, exchange = venue_and_exchange
     exchange.list_market(BTC, yes_price=0.40)
 
-    assert venue.buy(BTC, "NO", 30.0) is True
+    assert venue.buy(BTC, "NO", 30.0) == pytest.approx(50.0)
 
     assert _position(venue, "btc-yes") is None
     position = _position(venue, "btc-no")
@@ -77,7 +77,7 @@ def test_buy_beyond_cash_is_refused_and_spends_nothing(venue_and_exchange):
     venue, exchange = venue_and_exchange
     exchange.list_market(BTC, yes_price=0.40)
 
-    assert venue.buy(BTC, "YES", START_CASH + 1.0) is False
+    assert venue.buy(BTC, "YES", START_CASH + 1.0) == 0.0
 
     assert venue.cash() == pytest.approx(START_CASH)
     assert venue.open_positions() == []
@@ -85,7 +85,7 @@ def test_buy_beyond_cash_is_refused_and_spends_nothing(venue_and_exchange):
 
 def test_buy_in_unknown_market_is_refused(venue_and_exchange):
     venue, _ = venue_and_exchange
-    assert venue.buy(ETH, "YES", 10.0) is False
+    assert venue.buy(ETH, "YES", 10.0) == 0.0
     assert venue.cash() == pytest.approx(START_CASH)
 
 
@@ -138,46 +138,39 @@ def test_partial_sell_keeps_the_rest(venue_and_exchange):
     assert _position(venue, "btc-no").shares == pytest.approx(30.0)
 
 
-def test_limit_buy_at_or_above_market_fills_on_poll(venue_and_exchange):
+# -- fill-and-kill buys -----------------------------------------------------------
+# A buy is limited at the caller's price: it takes what the book offers at or
+# below it now, and nothing is left resting.
+
+def test_a_buy_limited_at_the_ask_fills_in_full(venue_and_exchange):
     venue, exchange = venue_and_exchange
     exchange.list_market(BTC, yes_price=0.40)
 
-    order = venue.place_limit_buy(BTC, "YES", 20.0, limit_price=0.40)
-    assert order is not None
-    assert order.token_id == "btc-yes"
+    assert venue.buy(BTC, "YES", 20.0, price=0.40) == pytest.approx(50.0)
 
-    fills = venue.poll_limit_orders([order])
-
-    assert fills[order.id] == pytest.approx(50.0)
     assert _position(venue, "btc-yes").shares == pytest.approx(50.0)
     assert venue.cash() == pytest.approx(980.0)
 
 
-def test_limit_buy_below_market_rests_and_can_be_cancelled(venue_and_exchange):
+def test_a_buy_limited_below_the_ask_fills_nothing(venue_and_exchange):
     venue, exchange = venue_and_exchange
-    exchange.list_market(BTC, yes_price=0.40)
+    exchange.list_market(BTC, yes_price=0.40)  # NO trades at 0.60
 
-    order = venue.place_limit_buy(BTC, "NO", 20.0, limit_price=0.50)  # NO trades at 0.60
-    assert order.token_id == "btc-no"
+    assert venue.buy(BTC, "NO", 20.0, price=0.55) == 0.0
 
-    assert venue.poll_limit_orders([order])[order.id] == 0.0
-    assert venue.cancel_limit_order(order) is True
-    assert venue.cancel_limit_order(order) is False  # no longer pending
-
-    exchange.set_price(BTC, "NO", 0.45)
-    assert venue.poll_limit_orders([order])[order.id] == 0.0  # cancelled orders never fill
+    assert venue.open_positions() == []
     assert venue.cash() == pytest.approx(START_CASH)
 
 
-def test_limit_buy_fills_once_the_price_comes_in(venue_and_exchange):
+def test_a_buy_fills_only_what_the_book_offers_at_its_limit(venue_and_exchange):
     venue, exchange = venue_and_exchange
     exchange.list_market(BTC, yes_price=0.40)
-    order = venue.place_limit_buy(BTC, "YES", 10.0, limit_price=0.25)
-    assert venue.poll_limit_orders([order])[order.id] == 0.0
+    exchange.limit_depth(BTC, "YES", 20.0)  # 20 shares on offer, $8
 
-    exchange.set_price(BTC, "YES", 0.25)
+    assert venue.buy(BTC, "YES", 20.0, price=0.40) == pytest.approx(20.0)
 
-    assert venue.poll_limit_orders([order])[order.id] == pytest.approx(40.0)
+    assert _position(venue, "btc-yes").shares == pytest.approx(20.0)
+    assert venue.cash() == pytest.approx(992.0)
 
 
 def test_resolution_pays_winners_and_closes_positions(venue_and_exchange):
@@ -216,17 +209,6 @@ def test_a_simulated_venue_has_its_equity_snapshotted_by_the_engine(venue_and_ex
     """Nothing outside the engine records a paper account's equity curve."""
     venue, _ = venue_and_exchange
     assert venue.snapshots_equity is True
-
-
-def test_a_simulated_limit_order_closes_on_its_first_fill(venue_and_exchange):
-    """fills_and_kills: nothing is left resting once an order has filled."""
-    venue, exchange = venue_and_exchange
-    exchange.list_market(BTC, yes_price=0.40)
-    order = venue.place_limit_buy(BTC, "YES", 20.0, limit_price=0.40)
-    venue.poll_limit_orders([order])
-
-    assert venue.fills_and_kills is True
-    assert venue.cancel_limit_order(order) is False
 
 
 def test_resolution_leaves_open_markets_alone(venue_and_exchange):
@@ -314,7 +296,7 @@ def test_buy_and_sale_each_pay_the_markets_fee_out_of_cash(venue_and_exchange, r
     market = _charging(rate)
     exchange.list_market(market, yes_price=0.50)
 
-    assert venue.buy(market, "YES", 50.0) is True
+    assert venue.buy(market, "YES", 50.0) == pytest.approx(100.0)
     assert venue.cash() == pytest.approx(START_CASH - 50.0 - fee)
 
     assert venue.sell("btc-yes", 100.0).shares == pytest.approx(100.0)
@@ -326,36 +308,21 @@ def test_a_buy_whose_fee_does_not_fit_in_cash_is_refused(venue_and_exchange):
     market = _charging(0.05)
     exchange.list_market(market, yes_price=0.50)
 
-    assert venue.buy(market, "YES", START_CASH) is False
+    assert venue.buy(market, "YES", START_CASH) == 0.0
 
     assert venue.cash() == pytest.approx(START_CASH)
 
 
-@pytest.mark.parametrize("rate, fee", [(0.0, 0.0), (0.05, 1.25), (None, 0.75)])
-def test_a_limit_fill_pays_the_fee_and_reports_it(venue_and_exchange, rate, fee):
+@pytest.mark.parametrize("rate, fee", [(0.0, 0.0), (0.05, 0.50)])  # 40 shares at 0.50
+def test_a_partial_fill_pays_the_fee_on_the_shares_filled(venue_and_exchange, rate, fee):
     venue, exchange = venue_and_exchange
     market = _charging(rate)
     exchange.list_market(market, yes_price=0.50)
+    exchange.limit_depth(market, "YES", 40.0)
 
-    order = venue.place_limit_buy(market, "YES", 50.0, limit_price=0.50)
-    shares = venue.poll_limit_orders([order])[order.id]
+    assert venue.buy(market, "YES", 50.0, price=0.50) == pytest.approx(40.0)
 
-    assert shares == pytest.approx(100.0)
-    assert venue.fill_fee(order, shares) == pytest.approx(fee)
-    assert venue.cash() == pytest.approx(START_CASH - 50.0 - fee)
-
-
-def test_a_limit_buy_whose_fee_does_not_fit_in_cash_does_not_fill(venue_and_exchange):
-    venue, exchange = venue_and_exchange
-    market = _charging(0.05)
-    exchange.list_market(market, yes_price=0.50)
-
-    order = venue.place_limit_buy(market, "YES", START_CASH, limit_price=0.50)
-    if order is not None:
-        venue.poll_limit_orders([order])
-
-    assert venue.cash() == pytest.approx(START_CASH)
-    assert venue.open_positions() == []
+    assert venue.cash() == pytest.approx(START_CASH - 20.0 - fee)
 
 
 # -- best bid -------------------------------------------------------------------

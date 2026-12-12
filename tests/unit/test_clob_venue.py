@@ -6,12 +6,10 @@ the network (spec #12); these pin the live behaviour moved out of the
 executor.
 """
 
-from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
-from core.fees import FeeSchedule
 from trading.venue import LimitOrder, MarketRef
 
 BTC = MarketRef(yes_token_id="btc-yes", no_token_id="btc-no", condition_id="0xbtc", slug="btc-100k")
@@ -97,60 +95,70 @@ def _logger():
 
 
 # -- buy ----------------------------------------------------------------------
+# A live buy is fill-and-kill at the caller's limit: what the CLOB matches
+# there and then is bought, the rest is killed.
 
-def test_buy_no_posts_a_limit_buy_on_the_no_token_at_the_side_price():
+def test_buy_posts_a_fill_and_kill_buy_of_the_side_at_the_limit():
     client = StubClobClient()
-    venue = _venue(client)
 
-    assert venue.buy(BTC, "NO", 3.0, price=0.6)
+    _venue(client).buy(BTC, "NO", 3.0, price=0.6)
 
     # floor(3.0 / 0.6 * 100) / 100 = 5.0 shares at the NO price
     assert client.orders == [("btc-no", 0.6, "BUY", 5.0)]
+    assert client.order_types == ["FAK"]
 
 
-def test_buy_logs_live_trade_with_the_order_response():
-    client = StubClobClient(order_response={"orderID": "abc"})
+@pytest.mark.parametrize("matched", [5.0, 2.0, 0.0])  # full, partial, none
+def test_buy_reports_the_shares_the_clob_matched(matched):
+    client = StubClobClient(order_response={"orderID": "b1"}, filled={"b1": matched})
+
+    assert _venue(client).buy(BTC, "NO", 3.0, price=0.6) == matched
+
+
+def test_buy_logs_live_trade_with_the_order_response_and_the_shares_filled():
+    client = StubClobClient(order_response={"orderID": "abc"}, filled={"abc": 5.0})
     rows, log = _logger()
 
-    assert _venue(client).buy(BTC, "YES", 2.0, price=0.4, log_func=log)
+    _venue(client).buy(BTC, "YES", 2.0, price=0.4, log_func=log)
 
     assert rows == [("LIVE-TRADE", "Portfolio", "btc-yes", {
-        "success": True, "response": {"orderID": "abc"}, "side": "YES", "price": 0.4,
+        "success": True, "response": {"orderID": "abc"}, "side": "YES", "price": 0.4, "shares": 5.0,
     })]
 
 
-def test_buy_hands_back_the_resting_order_so_it_can_be_polled_and_cancelled():
-    """A live buy is a GTC limit order: accepted is not filled."""
-    client = StubClobClient(order_response={"orderID": "abc"})
-
-    order = _venue(client).buy(BTC, "NO", 3.0, price=0.6)
-
-    assert order == LimitOrder(id="abc", token_id="btc-no")
-
-
 @pytest.mark.parametrize("response", [None, {}, {"error": "insufficient_funds"}, {"errorMsg": "x", "orderID": "1"}])
-def test_buy_rejected_order_reports_failure_and_logs_error(response):
+def test_buy_rejected_order_fills_nothing_and_logs_error(response):
     rows, log = _logger()
     client = StubClobClient(order_response=response)
 
-    assert _venue(client).buy(BTC, "YES", 2.0, price=0.4, log_func=log) is False
+    assert _venue(client).buy(BTC, "YES", 2.0, price=0.4, log_func=log) == 0.0
 
     assert [r[0] for r in rows] == ["LIVE-TRADE-ERROR"]
     assert rows[0][3]["error"] == "order_rejected_or_unconfirmed"
 
 
-def test_buy_raising_client_reports_failure_and_logs_error():
+def test_buy_raising_client_fills_nothing_and_logs_error():
     rows, log = _logger()
     client = StubClobClient(order_response=RuntimeError("boom"))
 
-    assert _venue(client).buy(BTC, "YES", 2.0, price=0.4, log_func=log) is False
+    assert _venue(client).buy(BTC, "YES", 2.0, price=0.4, log_func=log) == 0.0
 
     assert [r[0] for r in rows] == ["LIVE-TRADE-ERROR"]
 
 
+def test_buy_whose_fill_cant_be_read_records_nothing_and_logs_error():
+    rows, log = _logger()
+    client = StubClobClient(order_response={"orderID": "b1"}, filled={"b1": RuntimeError("down")})
+
+    assert _venue(client).buy(BTC, "YES", 2.0, price=0.4, log_func=log) == 0.0
+
+    assert [r[0] for r in rows] == ["LIVE-TRADE-ERROR"]
+    assert rows[0][3]["error"] == "fill_unread"
+
+
 def test_buy_without_a_price_places_nothing():
     client = StubClobClient()
-    assert _venue(client).buy(BTC, "YES", 2.0) is False
+    assert _venue(client).buy(BTC, "YES", 2.0) == 0.0
     assert client.orders == []
 
 
@@ -324,21 +332,7 @@ def test_open_positions_with_an_unreadable_body_is_unavailable(payload):
         venue.open_positions()
 
 
-# -- limit orders -------------------------------------------------
-
-def test_place_limit_buy_posts_floor_shares_at_the_limit_price():
-    client = StubClobClient(order_response={"orderID": "L1"})
-
-    order = _venue(client).place_limit_buy(MarketRef(yes_token_id="A"), "YES", 1.0, limit_price=0.3)
-
-    assert client.orders == [("A", 0.3, "BUY", 3.33)]
-    assert order == LimitOrder(id="L1", token_id="A")
-
-
-def test_place_limit_buy_without_an_order_id_returns_none():
-    client = StubClobClient(order_response={"error": "nope"})
-    assert _venue(client).place_limit_buy(MarketRef(yes_token_id="A"), "YES", 1.0, limit_price=0.3) is None
-
+# -- order reads ----------------------------------------------------
 
 def test_poll_limit_orders_reports_matched_size_per_order():
     client = StubClobClient(filled={"L1": 3.0, "L2": 0.0})
@@ -367,67 +361,6 @@ def test_poll_leaves_out_a_status_without_a_matched_size():
     assert _venue(client).poll_limit_orders([LimitOrder(id="L1", token_id="A")]) == {}
 
 
-def test_cancel_limit_order_cancels_on_the_clob():
-    client = StubClobClient()
-    assert _venue(client).cancel_limit_order(LimitOrder(id="L1", token_id="A")) is True
-    assert client.cancelled == ["L1"]
-
-
-def test_cancel_the_clob_did_not_cancel_reports_false():
-    """The CLOB answers a cancel it refused (already matched, unknown order)
-    with not_canceled rather than an error: that order wasn't pending."""
-    client = StubClobClient()
-    client.cancel = lambda order_id: {"canceled": [], "not_canceled": {order_id: "order already matched"}}
-
-    assert _venue(client).cancel_limit_order(LimitOrder(id="L1", token_id="A")) is False
-
-
-def test_cancel_raising_reports_false_and_logs_cancel_error():
-    rows, log = _logger()
-    client = StubClobClient()
-
-    def down(order_id):
-        raise RuntimeError("timeout")
-    client.cancel = down
-
-    assert _venue(client).cancel_limit_order(LimitOrder(id="L1", token_id="A"), log_func=log) is False
-    assert [r[0] for r in rows] == ["CANCEL-ERROR"]
-
-
-def _refusing_client(status, size_matched="3"):
-    """A CLOB that refuses the cancel and then reports the order as *status*."""
-    client = StubClobClient()
-    client.cancel = lambda order_id: {"canceled": [], "not_canceled": {order_id: "order not found or already canceled"}}
-    client.get_order = lambda order_id: {"status": status, "size_matched": size_matched}
-    return client
-
-
-@pytest.mark.parametrize("status", [
-    "CANCELED", "CANCELED_MARKET_RESOLVED", "ORDER_STATUS_CANCELED", "EXPIRED",
-])
-def test_an_order_the_exchange_already_cancelled_counts_as_cancelled(status):
-    venue = _venue(_refusing_client(status))
-
-    assert venue.cancel_limit_order(LimitOrder(id="L1", token_id="A")) is True
-
-
-@pytest.mark.parametrize("status", ["LIVE", "MATCHED", "INVALID", None])
-def test_a_refused_cancel_of_any_other_order_reports_false(status):
-    venue = _venue(_refusing_client(status))
-
-    assert venue.cancel_limit_order(LimitOrder(id="L1", token_id="A")) is False
-
-
-def test_a_refused_cancel_with_an_unreadable_status_reports_false():
-    client = _refusing_client("CANCELED")
-
-    def down(order_id):
-        raise RuntimeError("down")
-    client.get_order = down
-
-    assert _venue(client).cancel_limit_order(LimitOrder(id="L1", token_id="A")) is False
-
-
 def test_resolve_closed_markets_is_a_no_op_live():
     assert _venue().resolve_closed_markets(log_func=lambda *a: None) == 0
 
@@ -440,10 +373,6 @@ def test_live_markets_settle_on_chain_not_on_the_venue():
 
 def test_live_equity_is_not_snapshotted_by_the_engine():
     assert _venue().snapshots_equity is False
-
-
-def test_a_part_filled_live_order_keeps_resting():
-    assert _venue().fills_and_kills is False
 
 
 def test_is_named_live():
@@ -478,16 +407,3 @@ def test_from_config_failing_to_derive_credentials_is_a_clear_error(monkeypatch)
 
     with pytest.raises(clob_venue.ClobUnavailable, match="credentials"):
         clob_venue.ClobVenue.from_config(config)
-
-
-@pytest.mark.parametrize("schedule, fee", [
-    (FeeSchedule(0.0), 0.0),
-    (FeeSchedule(0.05), 1.25),
-    (None, 0.75),  # unknown: rate 0.03 assumed
-])
-def test_fill_fee_applies_the_markets_fee_schedule_to_the_filled_shares(schedule, fee):
-    venue = _venue(StubClobClient())
-
-    order = venue.place_limit_buy(replace(BTC, fee_schedule=schedule), "YES", 50.0, limit_price=0.50)
-
-    assert venue.fill_fee(order, 100.0) == pytest.approx(fee)

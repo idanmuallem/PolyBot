@@ -8,28 +8,29 @@ itself: where the modes differ, the Venue says how (trading/venue.py).
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
 from typing import Optional, Callable, List
 
 from core.models import MarketData, Position, PRICE_FLOOR, PRICE_CEILING
 from core.trading_config import TradingConfig
 from trading.venue import (
-    SHARE_TOLERANCE, LimitOrder, MarketRef, SellFill, Venue, normalize_side, order_is_done,
-    whole_cent_shares,
+    LimitOrder, MarketRef, SellFill, Venue, normalize_side, whole_cent_shares,
 )
 
 
 @dataclass(frozen=True)
 class PlacedEntry:
-    """A model entry the Venue accepted: the token bought (the NO token for
-    a NO entry), at the side's price, for whole-cent shares of the bet.
-    order_id is set when the buy rests on the book instead of filling at
-    once: the engine follows that order until it knows what filled."""
+    """A model entry that filled: the token bought (the NO token for a NO
+    entry), at the side's Executable price (the buy's limit), for the
+    shares the Venue filled, all or part of the order."""
     token_id: str
     side: str
     price: float
     shares: float
-    order_id: Optional[str] = None  # the resting order, where the venue's buys rest (live)
+
+    @property
+    def cost(self) -> float:
+        """What the filled shares cost at the entry price, fees aside."""
+        return self.shares * self.price
 
 
 def _with_asset_type(log_func: Callable, asset_type: str) -> Callable:
@@ -50,11 +51,8 @@ class TradeExecutor:
     with.
     """
 
-    def __init__(self, config: TradingConfig, venue: Venue, ledger=None):
+    def __init__(self, config: TradingConfig, venue: Venue):
         self.config = config
-        # Ledger (trading/ledger.py): the record resting entries are settled
-        # in. None (a bare test context) settles nothing.
-        self.ledger = ledger
         self._active_venue: Callable[[], Venue] = lambda: venue
 
     def trade_on(self, active_venue: Callable[[], Venue]) -> None:
@@ -64,80 +62,6 @@ class TradeExecutor:
     @property
     def venue(self) -> Venue:
         return self._active_venue()
-
-    # How long a resting entry order may rest before the engine cancels it
-    # and keeps whatever filled.
-    _UNFILLED_GRACE = timedelta(minutes=5)
-
-    def settle_resting_entries(self, log_func: Callable, now: datetime) -> bool:
-        """Settle the active Venue's entries whose order rests on the book
-        (Ledger holdings with an order id: a live buy is a GTC limit order,
-        accepted but not known to be filled) once the grace period is over.
-
-        The order is cancelled first, then polled for what filled:
-          nothing -> closed as unfilled (RECONCILE-UNFILLED, no P&L)
-          part    -> kept at the filled shares (RECONCILE-PARTIAL)
-          all     -> kept as recorded
-        A cancel that fails, or a fill that can't be read, keeps the entry
-        as it is; it is tried again next tick. The order id is in the
-        Ledger, so entries opened before a restart are settled too. Only
-        holdings on the active Venue are looked at, so a holding of the same
-        token on another Venue is never touched. True if any holding changed.
-        """
-        if self.ledger is None:
-            return False
-        venue = self.venue
-        changed = False
-        for h in self.ledger.open_positions(venue=venue.name):
-            if not h.order_id:
-                continue
-            opened = parse_utc(h.opened_at)
-            if opened is None or now - opened < self._UNFILLED_GRACE:
-                continue
-            try:
-                outcome = self._settle_resting_entry(venue, h, log_func, now)
-            except Exception as exc:
-                log_func("SYNC-WARN", "Pipeline", h.token_id, {
-                    "reason": "resting_entry_settle_failed", "order_id": h.order_id, "error": str(exc),
-                })
-                continue
-            changed = changed or outcome in ("unfilled", "partial")
-        return changed
-
-    def _settle_resting_entry(self, venue, h, log_func, now: datetime) -> Optional[str]:
-        order = LimitOrder(id=h.order_id, token_id=h.token_id)
-        reason = "resting_entry_timeout"
-        cancel_rows = lambda level, asset_type, token_id, payload: log_func(  # noqa: E731
-            level, asset_type, token_id, {"reason": reason, **payload},
-        )
-        # An acknowledged cancel isn't repeated: a venue may refuse to cancel
-        # twice.
-        cancelled = h.order_cancelled or venue.cancel_limit_order(order, log_func=cancel_rows)
-        filled = venue.poll_limit_orders([order]).get(order.id)
-        if filled is None:
-            return None  # fill unknown: keep, try again next tick
-        filled = float(filled)
-        ordered = self.ledger.ordered_shares(h.token_id, venue.name)
-        if not order_is_done(venue, cancelled, filled, ordered):
-            return None  # still resting, may fill more: keep, try again next tick
-        fully = filled >= ordered - SHARE_TOLERANCE
-        outcome = self.ledger.settle_entry_order(
-            token_id=h.token_id, venue=venue.name, filled_shares=ordered if fully else filled,
-            at=now.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
-        )
-        if outcome == "unfilled":
-            log_func("RECONCILE-UNFILLED", "Pipeline", h.token_id, {
-                "venue": venue.name, "order_id": h.order_id, "shares": h.shares,
-                "entry_price": h.entry_price, "opened_at": h.opened_at,
-                "reason": "entry order cancelled with nothing filled",
-            })
-        elif outcome == "partial":
-            log_func("RECONCILE-PARTIAL", "Pipeline", h.token_id, {
-                "venue": venue.name, "order_id": h.order_id, "ordered_shares": ordered,
-                "filled_shares": filled, "entry_price": h.entry_price,
-                "reason": "entry order cancelled part filled",
-            })
-        return outcome
 
     def get_balance(self) -> float:
         """Deployable cash on the active venue."""
@@ -155,23 +79,21 @@ class TradeExecutor:
         asset_type: str,
         side: str,
         log_func: Callable,
-    ) -> "bool | LimitOrder":
-        """Buy *bet_amount* of *side* on the active venue, limited at *price*
-        (that side's Executable price). Falsy unless the order landed:
-        callers spend budget and trade count, and assume a position exists,
-        when it is truthy. A venue whose buys rest on the book returns the
-        resting LimitOrder (see Venue.buy())."""
+    ) -> float:
+        """Buy *bet_amount* of *side* on the active venue, fill-and-kill,
+        limited at *price* (that side's Executable price): the shares
+        filled, 0.0 when nothing filled (see Venue.buy())."""
         execution_side = normalize_side(side)
         try:
-            placed = self.venue.buy(
+            filled = self.venue.buy(
                 market, execution_side, bet_amount,
                 price=float(price),
                 log_func=_with_asset_type(log_func, asset_type),
             )
-            return placed if isinstance(placed, LimitOrder) else bool(placed)
+            return max(0.0, float(filled or 0.0))
         except Exception as exc:
             logging.warning(f"[VENUE] Buy failed (non-fatal to pipeline): {exc}")
-            return False
+            return 0.0
 
     def sell_position(
         self, token_id: str, shares: float, price: float, log_func: Callable,
@@ -200,9 +122,10 @@ class TradeExecutor:
         side: str,
         log_func: Callable,
     ) -> Optional[PlacedEntry]:
-        """Gate on EV + price bounds, then fire the order at *entry_price*,
-        the Executable price of *side* the entry was judged on. The
-        PlacedEntry if the Venue accepted it, else None. Daily spend and
+        """Gate on EV + price bounds, then fire a fill-and-kill order limited
+        at *entry_price*, the Executable price of *side* the entry was judged
+        on. The PlacedEntry for the shares that filled, None when none did.
+        Daily spend and
         trade-count limits are the Account's (Account.reserve()), checked by
         the caller before sizing."""
         asset_type = market.asset_type
@@ -251,7 +174,7 @@ class TradeExecutor:
             "side": execution_side,
         })
 
-        executed = self.execute_trade(
+        filled = self.execute_trade(
             market=market_ref,
             price=execution_price,
             bet_amount=bet_amount_usd,
@@ -259,11 +182,10 @@ class TradeExecutor:
             side=execution_side,
             log_func=log_func,
         )
-        if not executed:
+        if filled <= 0:
             return None
         return PlacedEntry(token_id=execution_token_id, side=execution_side,
-                           price=execution_price, shares=shares,
-                           order_id=str(executed.id) if isinstance(executed, LimitOrder) else None)
+                           price=execution_price, shares=filled)
 
     def _validate_market(self, market: MarketData, log_func: Callable) -> bool:
         for field_name, field_value in [
@@ -277,10 +199,3 @@ class TradeExecutor:
                 return False
         return True
 
-
-def parse_utc(stamp: str) -> Optional[datetime]:
-    """A Ledger time ("YYYY-MM-DD HH:MM:SS", UTC) as an aware datetime."""
-    try:
-        return datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
-    except (TypeError, ValueError):
-        return None

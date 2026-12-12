@@ -132,8 +132,8 @@ class SequentialTradingPipeline:
         self.portfolio_manager.clock = self.clock
 
         self.end_of_tick = EndOfTick(
-            executor=self.executor, ledger=self.ledger, bridge=self.bridge, db_path=self.db_path,
-            active_venue=lambda: self.venue, clock=self.clock, log_func=log_func,
+            ledger=self.ledger, bridge=self.bridge, db_path=self.db_path,
+            active_venue=lambda: self.venue, log_func=log_func,
         )
 
         self._sync_account()
@@ -405,7 +405,7 @@ class SequentialTradingPipeline:
 
     def _record_model_entry(self, candidate: CandidateTrade, entry) -> None:
         """Record one model entry in the Ledger, with its entry details.
-        Token, side, price and shares are what the executor placed
+        Token, side, price and shares are what filled
         (TradeExecutor.evaluate_and_execute()'s PlacedEntry)."""
         if self.ledger is None:
             return
@@ -422,7 +422,6 @@ class SequentialTradingPipeline:
             pre_prob=float(candidate.pre_prob),
             post_prob=float(candidate.post_prob),
             edge=candidate.edge,
-            order_id=getattr(entry, "order_id", None),
             at=self._stamp(),
         )
 
@@ -472,7 +471,7 @@ class SequentialTradingPipeline:
 
         if executed:
             self._record_model_entry(candidate, entry)
-            self.account.record_fill(float(approved_bet))
+            self.account.record_fill(entry.cost)  # only what filled is spent
             account = self.account.refresh()
             total_equity = account.equity
 

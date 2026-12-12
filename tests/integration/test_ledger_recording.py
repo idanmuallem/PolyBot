@@ -127,7 +127,9 @@ def test_live_entry_is_tagged_with_the_live_venue(tmp_path):
     from trading.clob_venue import ClobVenue
 
     db = str(tmp_path / "trades.db")
-    pipeline, ctx = _make_pipeline(db, venue=ClobVenue(client=StubClobClient(balance="100"), proxy_address="", http_get=None))
+    client = StubClobClient(balance="100")
+    client.get_order = lambda order_id: {"size_matched": str(client.orders[-1][3])}  # fills in full
+    pipeline, ctx = _make_pipeline(db, venue=ClobVenue(client=client, proxy_address="", http_get=None))
 
     _enter(pipeline, price=0.40, prob=0.70)
 
