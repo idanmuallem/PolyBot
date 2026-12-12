@@ -71,8 +71,8 @@ def calculate_tte(expiry_date) -> float:
 class BaseBrain(ABC):
     """Abstract base for fair value calculation brains.
 
-    Subclasses implement _calculate_probability(); evaluate() handles EV,
-    Kelly sizing, and tradability on top of that probability.
+    Subclasses implement _calculate_probability(); evaluate() handles EV
+    and tradability on top of that probability.
     """
 
     @abstractmethod
@@ -100,7 +100,7 @@ class BaseBrain(ABC):
         min_ev: float = DEFAULT_MIN_EV,
         entry_k: float = DEFAULT_ENTRY_K,
     ) -> TradeSignal:
-        """Compute fair value, EV, Kelly size, and tradability for *market*.
+        """Compute fair value, EV, and tradability for *market*.
 
         Single source of truth for pricing (see trading/decision_pipeline.py,
         which calls this directly rather than re-deriving fair value itself).
@@ -116,7 +116,7 @@ class BaseBrain(ABC):
         edge), so the model only moves price when it genuinely diverges.
         model_weight is subsumed by entry_k and is no longer a parameter.
 
-        EV and Kelly judge each side on what a share costs: its price plus
+        EV judges each side on what a share costs: its price plus
         the market's taker fee on it (core/fees.py), assumed even where a
         resting Live run order would pay none.
         """
@@ -142,17 +142,12 @@ class BaseBrain(ABC):
         entry_price = price_yes if side == "YES" else price_no
         entry_cost = cost_yes if side == "YES" else cost_no
 
-        kelly_size = max(
-            0.0,
-            self._calculate_kelly(post_prob if side == "YES" else fair_no, entry_cost),
-        )
-
-        is_tradable = expected_value >= min_ev and kelly_size > 0.0
+        # A positive edge on the chosen side, and enough of it.
+        is_tradable = expected_value >= min_ev and expected_value > 0.0
 
         return TradeSignal(
             post_prob=post_prob,
             expected_value=expected_value,
-            kelly_size=kelly_size,
             is_tradable=is_tradable,
             pre_prob=pre_prob,
             wang_fair_value=post_prob,  # no separate pre-blend value now: the
@@ -162,23 +157,9 @@ class BaseBrain(ABC):
             # holds entry_k (trust dial, [0,1]) as of the market-anchored
             # redesign, not a probit Wang lambda. See brains/pricing_engine.py.
             wang_edge=post_prob - market_price,
-            confidence=1.0,
             side=side,
             ev_yes=ev_yes,
             ev_no=ev_no,
             entry_price=entry_price,
             entry_cost=entry_cost,
         )
-
-    @staticmethod
-    def _calculate_kelly(fair_value: float, market_price: float) -> float:
-        """Kelly criterion: (fair * (b+1) - 1) / b, where b = 1/price - 1."""
-        if market_price <= 0 or market_price >= 1:
-            return 0.0
-        try:
-            b = (1.0 / market_price) - 1.0
-            if b <= 0:
-                return 0.0
-            return (fair_value * (b + 1.0) - 1.0) / b
-        except (ValueError, ZeroDivisionError):
-            return 0.0

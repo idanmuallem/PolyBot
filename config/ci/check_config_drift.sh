@@ -76,8 +76,6 @@ check_key TRADING_MODE trading_mode
 check_key MIN_EV min_ev
 check_key DAILY_LIMIT_USD daily_limit_usd
 check_key MAX_BET_SIZE_USD max_bet_size_usd
-check_key BANKROLL_USD bankroll_usd
-check_key KELLY_FRACTION kelly_fraction
 check_key MAX_DRAWDOWN_PCT max_drawdown_pct
 
 exit "$FAIL"

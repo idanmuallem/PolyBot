@@ -37,7 +37,6 @@ def _wire_ctx(ctx: WalletContext, log_func) -> None:
 _DRY_CONFIG = TradingConfig(
     trading_mode="dry_run",
     min_ev=0.30,
-    bankroll_usd=1000.0,
     daily_limit_usd=15.0,
     max_bet_size_usd=3.0,
     max_daily_trades=10,
@@ -49,9 +48,10 @@ _DRY_CONFIG = TradingConfig(
     proxy_address="",
     # This test exercises generic pipeline plumbing (DRY-RUN/AUTO-TRADE/TRACK
     # firing, budget tracking, cooldown caching) with numbers tuned against
-    # the brain's raw fair value — see test_full_pipeline_dryrun_wang_mode
-    # below for the Wang-adjusted path.
-    pricing_mode="legacy",
+    # the brain's raw fair value (entry_k=1.0 trusts the brain fully) — see
+    # test_full_pipeline_dryrun_wang_mode below for the market-anchored path.
+    entry_k=1.0,
+    wang_min_edge=0.0,
 )
 
 
@@ -141,9 +141,6 @@ async def test_single_pipeline_loop_dry_run(tmp_path):
     track_payload = track_entries[0]["payload"]
     for key in ("post_prob", "ev", "bet_usd", "side"):
         assert key in track_payload, f"TRACK payload missing key: {key!r}"
-    # legacy mode: no Wang adjustment applied.
-    assert track_payload["pricing_mode"] == "legacy"
-    assert track_payload["wang_fair_value"] is None
 
 
 _WANG_DRY_CONFIG = TradingConfig(
@@ -155,7 +152,6 @@ _WANG_DRY_CONFIG = TradingConfig(
     # DEFAULT_ENTRY_K in core/trading_config.py), not a value this test
     # should pin. Same rationale as wang_min_edge=0.0 below.
     min_ev=0.10,
-    bankroll_usd=1000.0,
     daily_limit_usd=15.0,
     max_bet_size_usd=3.0,
     max_daily_trades=10,
@@ -165,7 +161,6 @@ _WANG_DRY_CONFIG = TradingConfig(
     max_tte_days=180,
     private_key="",
     proxy_address="",
-    pricing_mode="wang",
     # wang_min_edge relaxed to 0.0: this test exercises pipeline plumbing
     # (DRY-RUN/TRACK firing, payload keys), not the min-edge gate itself -
     # market blending (see BaseBrain.evaluate()) shrinks edges enough that a
@@ -232,7 +227,6 @@ async def test_full_pipeline_loop_dry_run_wang_mode(tmp_path):
 
         _wire_ctx(ctx, spy_log)
         pipeline = SequentialTradingPipeline(ctx=ctx, log_func=spy_log, delay=0.01)
-        assert pipeline.pricing_mode == "wang"
 
         try:
             await asyncio.wait_for(pipeline.run_forever(), timeout=1.0)
@@ -247,7 +241,6 @@ async def test_full_pipeline_loop_dry_run_wang_mode(tmp_path):
     assert track_entries, "No TRACK entry found"
     payload = track_entries[0]["payload"]
 
-    assert payload["pricing_mode"] == "wang"
     for key in ("pre_prob", "wang_lambda", "wang_fair_value", "wang_edge"):
         assert key in payload and payload[key] is not None, f"TRACK payload missing/None: {key!r}"
     # The Wang adjustment should have moved post_prob away from the brain's
