@@ -11,8 +11,8 @@ Three tables:
               a market resolution (RESOLVED) or an unconfirmed expiry
               (EXPIRED), or a live entry order that never filled
               (UNFILLED). Every row is tagged with venue (paper | live) and
-              strategy tag (crypto; old
-              databases also hold the retired "arbitrage").
+              strategy tag (crypto; old databases
+              also hold the retired "arbitrage").
   sell_orders — one row per sell order accepted but not yet read (live),
               until what it sold is known (see trading/sell_orders.py).
 
@@ -209,9 +209,10 @@ class Ledger:
         order_id: Optional[str] = None,
         order_cancelled: bool = False, at: Optional[str] = None,
     ) -> int:
-        """Record an entry fill. Returns the position id. order_id is the entry's resting order, when
-        the venue's buy rests on the book instead of filling at once; see
-        settle_entry_order(); order_cancelled says the venue already
+        """Record an entry fill. Returns the position id.
+        order_id is the entry's resting order, when the venue's buy rests
+        on the book instead of filling at once; see settle_entry_order();
+        order_cancelled says the venue already
         acknowledged cancelling it. `at` overrides the recorded time
         ("YYYY-MM-DD HH:MM:SS"; default now)."""
         ts = at or _now()

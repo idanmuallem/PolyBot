@@ -94,7 +94,6 @@ flowchart TD
         H["Hunters<br/>discover"] --> B["Brains<br/>p_true"] --> PE["PricingEngine<br/>Wang edge"] --> R["Risk / Budget<br/>size, drawdown,<br/>correlation, P&amp;L"]
     end
 
-
     WC --> PIPE
 
     PIPE --> EXEC["TradeExecutor"]
@@ -103,7 +102,6 @@ flowchart TD
     classDef process fill:#cde2fb,stroke:#2a78d6,stroke-width:2px,color:#0b0b0b;
     classDef core fill:#ffe3cf,stroke:#eb6834,stroke-width:2px,color:#0b0b0b;
     classDef pipeline fill:#c9f0e1,stroke:#1baf7a,stroke-width:2px,color:#0b0b0b;
-    classDef strat fill:#fbdbe7,stroke:#e87ba4,stroke-width:2px,color:#0b0b0b;
     classDef exec fill:#fde7c8,stroke:#eda100,stroke-width:2px,color:#0b0b0b;
     classDef db fill:#ece7fb,stroke:#4a3aa7,stroke-width:2px,color:#0b0b0b;
 
