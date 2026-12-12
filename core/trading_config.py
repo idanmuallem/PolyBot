@@ -84,40 +84,8 @@ class TradingConfig:
     daily_limit_usd: float = DEFAULT_DAILY_LIMIT_USD
     max_bet_size_usd: float = DEFAULT_MAX_BET_SIZE_USD
 
-    # Top-level kill switch for the arbitrage strategy path (EventSumStrategy
-    # et al.), checked at the very top of SequentialTradingPipeline's
-    # _stage_strategy_scan() before any Gamma API call or strategy.scan().
-    # Deliberately NOT the same thing as arbitrage_max_daily_trades=0: that
-    # would still scan/evaluate every cycle and just reject at the budget
-    # gate, burning API calls and log noise for a strategy that should not
-    # run at all. False means zero event-discovery calls, zero
-    # STRATEGY-GROUP/STRATEGY-LEG log entries — the strategy simply never
-    # runs, full stop.
-    enable_arbitrage: bool = True
-
-    # Per-strategy budget isolation (see trading/account.py, Account.reserve()): the
-    # arbitrage and crypto-brain paths draw from the same wallet cash pool
-    # but track spend/trade-count independently, so one can't starve the
-    # other. daily_limit_usd/max_daily_trades above remain the global
-    # ceiling — the sum of these should not exceed them (from_env/from_file
-    # log a warning, not an error, if it does).
-    arbitrage_daily_limit_usd: float = 50.0
-    arbitrage_max_daily_trades: int = 50
     crypto_daily_limit_usd: float = 50.0
     crypto_max_daily_trades: int = 50
-
-    # How long to let each arbitrage leg's limit order sit before giving up
-    # (see TradeExecutor.execute_arbitrage_group). Zero fills on any leg
-    # after this many seconds cancels the whole group — no arbitrage exists
-    # without every leg.
-    arbitrage_order_timeout_seconds: float = 60.0
-
-    # Crypto event groups are higher-volume/more liquid than the general
-    # Polymarket catalog, so EventSumStrategy scans them first and spends
-    # whatever arbitrage budget remains on everything else (see
-    # trading/strategies/event_sum.py). False restores the original
-    # single-pass scan order, for A/B comparison during dry-run.
-    arbitrage_crypto_first: bool = True
 
     bankroll_usd: float = 1000.0
     min_trading_balance: float = 5.0
@@ -192,22 +160,18 @@ class TradingConfig:
         """Per-strategy budgets are independent allocations, not a hard sum
         constraint — but if they add up to more than the global ceiling,
         that's very likely a misconfiguration, so warn (don't crash)."""
-        strategy_usd_total = self.arbitrage_daily_limit_usd + self.crypto_daily_limit_usd
-        if strategy_usd_total > self.daily_limit_usd:
+        if self.crypto_daily_limit_usd > self.daily_limit_usd:
             logging.warning(
-                "Per-strategy daily limits (arbitrage=$%.2f + crypto=$%.2f = $%.2f) exceed "
-                "the global DAILY_LIMIT_USD ceiling ($%.2f)",
-                self.arbitrage_daily_limit_usd, self.crypto_daily_limit_usd,
-                strategy_usd_total, self.daily_limit_usd,
+                "Per-strategy daily limit (crypto=$%.2f) exceeds the global "
+                "DAILY_LIMIT_USD ceiling ($%.2f)",
+                self.crypto_daily_limit_usd, self.daily_limit_usd,
             )
 
-        strategy_trades_total = self.arbitrage_max_daily_trades + self.crypto_max_daily_trades
-        if strategy_trades_total > self.max_daily_trades:
+        if self.crypto_max_daily_trades > self.max_daily_trades:
             logging.warning(
-                "Per-strategy max daily trades (arbitrage=%d + crypto=%d = %d) exceed the "
+                "Per-strategy max daily trades (crypto=%d) exceeds the "
                 "global MAX_DAILY_TRADES ceiling (%d)",
-                self.arbitrage_max_daily_trades, self.crypto_max_daily_trades,
-                strategy_trades_total, self.max_daily_trades,
+                self.crypto_max_daily_trades, self.max_daily_trades,
             )
 
     @classmethod
@@ -271,13 +235,8 @@ class TradingConfig:
             model_weight=float(os.getenv("MODEL_WEIGHT", str(DEFAULT_MODEL_WEIGHT))),
             kelly_fraction=float(os.getenv("KELLY_FRACTION", "0.25")),
             max_drawdown_pct=float(os.getenv("MAX_DRAWDOWN_PCT", "0.20")),
-            enable_arbitrage=_env_bool("ENABLE_ARBITRAGE", "True"),
-            arbitrage_daily_limit_usd=float(os.getenv("ARBITRAGE_DAILY_LIMIT_USD", "50.0")),
-            arbitrage_max_daily_trades=int(os.getenv("ARBITRAGE_MAX_DAILY_TRADES", "50")),
             crypto_daily_limit_usd=float(os.getenv("CRYPTO_DAILY_LIMIT_USD", "50.0")),
             crypto_max_daily_trades=int(os.getenv("CRYPTO_MAX_DAILY_TRADES", "50")),
-            arbitrage_order_timeout_seconds=float(os.getenv("ARBITRAGE_ORDER_TIMEOUT_SECONDS", "60")),
-            arbitrage_crypto_first=_env_bool("ARBITRAGE_CRYPTO_FIRST", "True"),
         )
         cfg._warn_if_strategy_budgets_exceed_ceiling()
         return cfg

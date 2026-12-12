@@ -52,7 +52,6 @@ def _make_pipeline(tmp_path, max_drawdown_pct=0.20):
     pipeline = SequentialTradingPipeline(ctx=ctx, log_func=lambda *a, **kw: None, delay=0.01)
 
     pipeline._stage_hunt = AsyncMock(return_value=None)
-    pipeline._stage_strategy_scan = MagicMock(side_effect=lambda: asyncio.sleep(0))
     pipeline.portfolio_manager.manage_portfolio = MagicMock()
     return pipeline, venue, ctx
 
@@ -75,7 +74,6 @@ async def test_paused_pipeline_skips_new_entry_but_runs_exits(tmp_path):
     assert ctx.bridge.drawdown_paused is True
     pipeline.portfolio_manager.manage_portfolio.assert_called()
     pipeline._stage_hunt.assert_not_called()
-    pipeline._stage_strategy_scan.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -88,7 +86,6 @@ async def test_unpaused_pipeline_still_scans_for_new_entries(tmp_path):
     assert ctx.account.drawdown_paused is False
     pipeline.portfolio_manager.manage_portfolio.assert_called()
     pipeline._stage_hunt.assert_called()
-    pipeline._stage_strategy_scan.assert_called()
 
 
 @pytest.mark.asyncio

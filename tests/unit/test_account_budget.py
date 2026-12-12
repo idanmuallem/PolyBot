@@ -15,8 +15,8 @@ from trading.fake_venue import FakeVenue
 def _config(**overrides):
     values = dict(
         bankroll_usd=1000.0, daily_limit_usd=15.0, crypto_daily_limit_usd=15.0,
-        arbitrage_daily_limit_usd=15.0, max_bet_size_usd=3.0,
-        max_daily_trades=10, crypto_max_daily_trades=10, arbitrage_max_daily_trades=10,
+        max_bet_size_usd=3.0,
+        max_daily_trades=10, crypto_max_daily_trades=10,
         min_trading_balance=5.0, trading_mode="dry_run",
     )
     values.update(overrides)
@@ -62,31 +62,22 @@ def test_reserve_refuses_once_the_strategy_budget_is_spent():
     assert decision.detail["strategy_spent_today"] == pytest.approx(15.0)
 
 
-def test_strategy_budgets_are_isolated():
-    """Arbitrage spending its own allocation leaves crypto's untouched."""
-    account = _account(daily_limit_usd=100.0)
-    account.record_fill("arbitrage", 15.0)
-
-    assert isinstance(account.reserve("arbitrage", 1.0), Refused)
-    assert account.reserve("crypto", 1.0).usd == pytest.approx(1.0)
-
-
 def test_global_daily_limit_caps_every_strategy():
     """Per-strategy limits may sum past daily_limit_usd (TradingConfig only
     warns), so the global limit is still a hard ceiling for each."""
     account = _account(daily_limit_usd=15.0, crypto_daily_limit_usd=15.0,
-                       arbitrage_daily_limit_usd=15.0, max_bet_size_usd=100.0)
-    account.record_fill("arbitrage", 10.0)
+                       max_bet_size_usd=100.0)
+    account.record_fill("crypto", 10.0)
 
     assert account.reserve("crypto", 15.0).usd == pytest.approx(5.0)
-    assert account.reserve("arbitrage", 15.0).usd == pytest.approx(5.0)
+    assert account.reserve("crypto", 15.0).usd == pytest.approx(5.0)
 
 
 def test_spent_today_is_published_in_the_snapshot_and_bridge():
     bridge = DataBridge()
     account = _account(bridge=bridge)
     account.record_fill("crypto", 2.5)
-    account.record_fill("arbitrage", 4.0)
+    account.record_fill("crypto", 4.0)
 
     assert account.snapshot().spent_today == pytest.approx(6.5)
     assert bridge.spent_today == pytest.approx(6.5)
@@ -111,7 +102,7 @@ def test_global_trade_count_caps_a_generous_strategy_allowance():
     account-wide max_daily_trades."""
     account = _account(max_daily_trades=2, crypto_max_daily_trades=200,
                        daily_limit_usd=100.0, crypto_daily_limit_usd=100.0)
-    account.record_fill("arbitrage", 1.0)
+    account.record_fill("crypto", 1.0)
     account.record_fill("crypto", 1.0)
 
     decision = account.reserve("crypto", 1.0)
@@ -124,21 +115,21 @@ def test_global_trade_count_caps_a_generous_strategy_allowance():
 def test_a_basket_reserves_all_its_trades_at_once():
     """An arbitrage basket of n legs is n trades: refused whole if they
     don't all fit."""
-    account = _account(arbitrage_max_daily_trades=3, daily_limit_usd=100.0,
-                       arbitrage_daily_limit_usd=100.0)
-    account.record_fill("arbitrage", 1.0)
+    account = _account(crypto_max_daily_trades=3, daily_limit_usd=100.0,
+                       crypto_daily_limit_usd=100.0)
+    account.record_fill("crypto", 1.0)
 
-    assert isinstance(account.reserve("arbitrage", 2.0, trades=2), Approved)
-    refused = account.reserve("arbitrage", 3.0, trades=3)
+    assert isinstance(account.reserve("crypto", 2.0, trades=2), Approved)
+    refused = account.reserve("crypto", 3.0, trades=3)
     assert isinstance(refused, Refused)
     assert refused.reason == "daily_trade_limit_would_be_exceeded"
 
 
 def test_max_bet_ceiling_applies_per_trade():
-    account = _account(daily_limit_usd=100.0, arbitrage_daily_limit_usd=100.0)
+    account = _account(daily_limit_usd=100.0, crypto_daily_limit_usd=100.0)
 
-    assert account.reserve("arbitrage", 4.0, trades=4).usd == pytest.approx(4.0)
-    assert account.reserve("arbitrage", 20.0, trades=4).usd == pytest.approx(12.0)
+    assert account.reserve("crypto", 4.0, trades=4).usd == pytest.approx(4.0)
+    assert account.reserve("crypto", 20.0, trades=4).usd == pytest.approx(12.0)
 
 
 # ── Daily reset ──────────────────────────────────────────────────────────────
@@ -221,7 +212,7 @@ def test_a_restarted_account_resumes_todays_spend_from_the_ledger(tmp_path):
     ledger = Ledger(str(tmp_path / "trades.db"))
     now = datetime(2026, 10, 21, 15, 0, tzinfo=timezone.utc)
     _spend(ledger, "crypto", 12.0, "2026-10-21 09:00:00")
-    _spend(ledger, "arbitrage", 1.0, "2026-10-21 10:00:00")
+    _spend(ledger, "crypto", 1.0, "2026-10-21 10:00:00")
     _spend(ledger, "crypto", 9.0, "2026-10-20 23:59:59")         # yesterday (UTC)
 
     bridge = DataBridge()

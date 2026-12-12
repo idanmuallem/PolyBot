@@ -1,5 +1,5 @@
 """Integration: the Account's budget (spend limits, one trade counter, the
-daily reset) applies identically to model and arbitrage entries, driven one
+daily reset) applies to model entries, driven one
 engine tick at a time (tests/tick_harness.py) on a FakeVenue with a real
 Ledger. The rules themselves are covered at the Account seam in
 tests/unit/test_account_budget.py."""
@@ -11,24 +11,20 @@ import pytest
 from core.fees import FeeSchedule
 from core.models import MarketData
 from core.trading_config import TradingConfig
-from tests.tick_harness import FixedMarketScanner, FixedSignals, make_tick_pipeline
+from tests.tick_harness import FixedMarketScanner, make_tick_pipeline
 from trading.fake_venue import FakeVenue
-from trading.strategies.base import StrategySignal
 from trading.venue import MarketRef
-
-GROUP = "event_sum:evt1"
 
 
 def _config(**overrides):
     values = dict(
         trading_mode="dry_run", min_ev=0.30, bankroll_usd=1000.0,
-        daily_limit_usd=15.0, crypto_daily_limit_usd=15.0, arbitrage_daily_limit_usd=15.0,
+        daily_limit_usd=15.0, crypto_daily_limit_usd=15.0,
         max_bet_size_usd=3.0, max_daily_trades=10, min_trading_balance=1.0,
-        loop_delay_seconds=0.01, pricing_mode="legacy", enable_arbitrage=False,
+        loop_delay_seconds=0.01, pricing_mode="legacy",
     )
     values.update(overrides)
     config = TradingConfig(**values)
-    config.arbitrage_order_timeout_seconds = 0.05
     return config
 
 
@@ -42,32 +38,14 @@ def _btc_market(token="tok1", price=0.40, fee_rate=0.0):
     )
 
 
-def _leg(token_id, price=0.40, fee_rate=0.0):
-    market = MarketData(
-        market_id=token_id, asset_type="Arbitrage::EventSum", strike_price=0.0,
-        question=f"Outcome {token_id}?", market_name=f"Test Event - {token_id}",
-        initial_price=price, volume=100_000.0, no_market_id=f"{token_id}_no",
-        condition_id=f"cond_{token_id}", slug=f"slug-{token_id}",
-        fee_schedule=FeeSchedule(fee_rate),
-    )
-    return StrategySignal(
-        market=market, side="YES", price=price, bet_amount_usd=1.0,
-        strategy_type="arbitrage", reasoning="test", group_id=GROUP, edge=0.10,
-    )
-
-
-def _pipeline(tmp_path, config, markets=(), legs=(), clock=None, cash=1000.0):
+def _pipeline(tmp_path, config, markets=(), clock=None, cash=1000.0):
     venue = FakeVenue(cash=cash)
     for market in markets:
         venue.list_market(MarketRef.from_market(market), market.initial_price)
-    for leg in legs:
-        venue.list_market(MarketRef.from_market(leg.market), leg.price)
     scanner = FixedMarketScanner(markets[0], live_truth=97_000.0) if markets else None
     pipeline, ctx, rows = make_tick_pipeline(
         tmp_path, paper=venue, config=config, scanner=scanner, clock=clock,
     )
-    if legs:
-        pipeline.strategies = [FixedSignals(list(legs))]
     return pipeline, ctx, rows, venue
 
 
@@ -93,37 +71,6 @@ async def test_a_model_fill_is_spent_against_the_account(tmp_path):
     assert pipeline.account.snapshot().spent_today == pytest.approx(3.0)   # capped at max bet
     assert ctx.bridge.spent_today == pytest.approx(3.0)
     assert ctx.bridge.current_balance == pytest.approx(venue.cash())
-
-
-@pytest.mark.asyncio
-async def test_arbitrage_fills_are_spent_and_refresh_cash(tmp_path):
-    pipeline, ctx, rows, venue = _pipeline(
-        tmp_path, _config(enable_arbitrage=True), legs=[_leg("tokA"), _leg("tokB")],
-    )
-
-    await _tick(pipeline)
-
-    assert pipeline.account.snapshot().spent_today == pytest.approx(2.0)
-    assert ctx.bridge.spent_today == pytest.approx(2.0)
-    assert venue.cash() == pytest.approx(998.0)
-    assert pipeline.account.cash == pytest.approx(998.0)
-    assert ctx.bridge.current_balance == pytest.approx(998.0)
-
-
-@pytest.mark.asyncio
-async def test_arbitrage_and_model_trades_share_one_daily_trade_counter(tmp_path):
-    """Two arbitrage legs fill; with max_daily_trades=2 the model entry in
-    the same tick is refused before any order is placed."""
-    pipeline, ctx, rows, venue = _pipeline(
-        tmp_path, _config(enable_arbitrage=True, max_daily_trades=2),
-        markets=[_btc_market()], legs=[_leg("tokA"), _leg("tokB")],
-    )
-
-    await _tick(pipeline)
-
-    assert "global_daily_trade_limit_would_be_exceeded" in _rejections(rows)
-    assert "TRACK" not in [level for level, _, _ in rows]
-    assert {h.token_id for h in ctx.ledger.open_positions()} == {"tokA", "tokB"}
 
 
 @pytest.mark.asyncio
@@ -177,22 +124,6 @@ async def test_a_restarted_engine_keeps_todays_spend(tmp_path):
 
     assert "daily_limit_reached" in _rejections(rows2)
     assert "TRACK" not in [level for level, _, _ in rows2]
-
-
-@pytest.mark.asyncio
-async def test_partly_filled_arbitrage_spend_is_the_same_after_a_restart(tmp_path):
-    """Half of each $1 leg fills (1.25 shares at 0.40): $1.00 is spent, and a
-    restarted engine restores that same $1.00 from the Ledger."""
-    config = _config(enable_arbitrage=True)
-    pipeline, ctx, rows, venue = _pipeline(tmp_path, config, legs=[_leg("tokA"), _leg("tokB")])
-    poll = venue.poll_limit_orders
-    venue.poll_limit_orders = lambda orders: {oid: filled / 2 for oid, filled in poll(orders).items()}
-
-    await _tick(pipeline)
-
-    assert ctx.bridge.spent_today == pytest.approx(1.0)
-    _, restarted_ctx, _, _ = _pipeline(tmp_path, config)
-    assert restarted_ctx.bridge.spent_today == pytest.approx(1.0)
 
 
 @pytest.mark.asyncio
@@ -259,15 +190,3 @@ async def test_a_bet_downsized_to_the_cash_leaves_room_for_the_fee(tmp_path):
     [(_, _, _, spent)] = venue.fills
     assert spent == pytest.approx(2.85)  # 3.00 / 1.05, in whole cents
     assert venue.cash() >= 0.0
-
-
-@pytest.mark.asyncio
-async def test_a_basket_whose_fees_do_not_fit_in_cash_is_not_placed(tmp_path):
-    legs = [_leg("tokA", fee_rate=0.05), _leg("tokB", fee_rate=0.05)]
-    # $2 of legs needs $0.10 of room for fees.
-    pipeline, _, rows, venue = _pipeline(tmp_path, _config(enable_arbitrage=True), legs=legs, cash=2.04)
-
-    await pipeline.tick()
-
-    assert venue.fills == []
-    assert _rejections(rows) == ["insufficient_cash"]

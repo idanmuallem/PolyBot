@@ -36,11 +36,10 @@ class PortfolioManager:
         self.stop_loss_pct = float(config.stop_loss_pct)
         self.min_hold_ev = float(config.min_hold_ev)
 
-        # ENABLE_ARBITRAGE kill switch: manage_portfolio() below skips every
-        # arbitrage-tagged position entirely when this is False, so that
-        # cleanup/exit handling — not just new-trade entry — also stops
-        # touching arbitrage positions. Crypto positions are unaffected.
-        self.enable_arbitrage = bool(getattr(config, "enable_arbitrage", True))
+        # Arbitrage is gone (nothing creates arbitrage trades any more), so
+        # manage_portfolio() skips any leftover arbitrage-tagged position.
+        # Fixed False until this handling is removed in a follow-up ticket.
+        self.enable_arbitrage = False
 
         # Wang edge decay exit (see _check_wang_edge_decay): an additional,
         # earlier exit signal alongside take-profit/stop-loss, not a

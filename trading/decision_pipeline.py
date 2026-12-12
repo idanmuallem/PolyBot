@@ -19,30 +19,14 @@ from brains.base import calculate_tte
 from core.fees import fee_schedule_or_assumed
 from core.models import PRICE_FLOOR, PRICE_CEILING, MarketData
 from core.wallet_context import WalletContext
-from core.polymarket_client import PolymarketClient
-from trading import sell_orders
 from trading.account import Account, Refused
 from trading.end_of_tick import EndOfTick
 from trading.gate import Skip
 from trading.kelly import kelly_bet_size
-from trading.strategies import EventSumStrategy, Strategy
 from trading.venue import (
-    MarketRef, PositionsUnavailable, most_fee_on_buy, whole_cent_shares,
+    most_fee_on_buy,
 )
 from ui import data_manager
-
-
-# Minimum guaranteed edge (as a fraction of the guaranteed payout) an
-# arbitrage group's REAL fills must clear after real costs before the
-# group is kept, in _execute_strategy_group(). Deliberately hardcoded, not
-# a config value: this is a correctness floor for what "genuinely
-# profitable" means, not a tunable risk knob like MIN_EV (which is a
-# single-market probabilistic-EV threshold — reusing it here, at its
-# ~0.35 default, would make real arbitrage opportunities — typically a
-# low single-digit percent edge — effectively never fire). 2% matches
-# EventSumStrategy's own scan-time min_edge default, so the execution-time
-# floor doesn't contradict the strategy's own notion of "worth trying."
-_MIN_ARBITRAGE_MARGIN = 0.02
 
 
 @dataclass
@@ -68,7 +52,7 @@ class CandidateTrade:
     # probit lambda. See core/models.py TradeSignal.wang_lambda.
     wang_fair_value: Optional[float] = None
     wang_edge: Optional[float] = None
-    strategy_type: str = "model"       # "model" for brain-driven trades, "arbitrage" etc. for strategies
+    strategy_type: str = "model"       # "model" for brain-driven trades
     kelly_fraction_used: float = 0.0   # the config.kelly_fraction applied when this bet was sized
     correlation_exposure: float = 0.0  # avg correlation with the currently open book (see trading/correlation.py)
     # Entry-snapshot inputs, logged so forward calibration (see
@@ -127,25 +111,10 @@ class SequentialTradingPipeline:
         # writer; None (e.g. a bare test context) means not recording.
         self.ledger = getattr(ctx, "ledger", None)
 
-        # Constraint-based strategies (arbitrage) — model-free, run independently
-        # of the brain/PricingEngine path above. See _stage_strategy_scan().
-        self.polymarket_client = PolymarketClient()
-        self.strategies: list[Strategy] = [EventSumStrategy(config=self.config)]
-        self.strategy_scan_interval = 30.0  # don't hammer the Gamma API every loop tick
-        self._last_strategy_scan = 0.0
-
-        # group_ids rejected this "day" for insufficient_budget,
-        # tte_exceeds_max, or daily_trade_limit_would_be_exceeded — none of
-        # these conditions change between scans (the per-strategy budget and
-        # trade count only reset daily; a leg's expiry date is fixed), so
-        # re-evaluating the same groups every 30s was pure waste. Cleared
-        # when the Account starts a new budget day (see tick()).
-        self._exhausted_arb_groups: set[str] = set()
-
         self.portfolio_manager = ctx.portfolio_manager
 
         # Entry and exit eligibility (already held on either side, post-exit
-        # cooldown, exit attempt cap) for model entries, arbitrage baskets
+        # cooldown, exit attempt cap) for model entries
         # and every exit path. One Gate, shared with the PortfolioManager
         # that makes the exits, so an exit's cooldown blocks re-entry here.
         # Holdings come from the Ledger, so the answer survives restarts.
@@ -153,7 +122,7 @@ class SequentialTradingPipeline:
 
         # The single writer of cash, equity, the drawdown breaker and the
         # daily budget (spend limits, trade counts, max-bet ceiling) for
-        # model and arbitrage entries alike. It reads whichever Venue the
+        # model entries. It reads whichever Venue the
         # pipeline has active, so a mode swap at the tick boundary moves
         # cash with it. Exits that need fresh cash (free_up_capital) read it
         # through the same Account.
@@ -211,442 +180,6 @@ class SequentialTradingPipeline:
             "correlation_exposure": round(candidate.correlation_exposure, 4),
         }
 
-    # ------------------------------------------------------------------
-
-    # ------------------------------------------------------------------
-    # Strategy scan — constraint-based arbitrage, independent of the
-    # brain/PricingEngine path (no probability estimate needed).
-    # ------------------------------------------------------------------
-
-    def _tag_log_func(self, strategy_type: str):
-        """Wrap self.log_func so every payload it forwards carries
-        strategy_type — strategy-driven trades share the executor's own
-        internal log_func calls (AUTO-TRADE, DRY-RUN, ...) with model-driven
-        ones, so this is how their P&L stays separable in the log/analytics
-        layer.
-        """
-        base_log_func = self.log_func
-
-        def _tagged(level, asset_type, token_id, payload):
-            if isinstance(payload, dict):
-                payload = {**payload, "strategy_type": strategy_type}
-            else:
-                payload = {"message": payload, "strategy_type": strategy_type}
-            base_log_func(level, asset_type, token_id, payload)
-
-        return _tagged
-
-    @staticmethod
-    def _group_signals(signals: list) -> dict:
-        groups: dict = {}
-        for signal in signals:
-            groups.setdefault(signal.group_id, []).append(signal)
-        return groups
-
-    async def _stage_strategy_scan(self):
-        """Run every registered Strategy and execute any signals it emits.
-
-        Runs alongside _stage_evaluate_ev (not instead of it): strategies
-        find trades directly from market-price arithmetic, so they skip the
-        brain/PricingEngine path entirely and go straight to execution.
-        """
-        # Top-level kill switch (config.enable_arbitrage) — checked first,
-        # before the scan-interval throttle and before any Gamma API call.
-        # self.strategies is arbitrage-only today (EventSumStrategy), so
-        # this is the actual entry point for the whole arbitrage path: when
-        # disabled, zero event-discovery calls happen and zero strategy.scan()
-        # calls happen — not "runs but always rejects downstream". A budget
-        # cap like ARBITRAGE_MAX_DAILY_TRADES=0 would still scan/evaluate
-        # every cycle for nothing; this early-return skips that work entirely.
-        if not self.config.enable_arbitrage:
-            return
-
-        if not self.strategies:
-            return
-
-        now = time.monotonic()
-        if now - self._last_strategy_scan < self.strategy_scan_interval:
-            return
-        self._last_strategy_scan = now
-
-        try:
-            events = self.polymarket_client.get_multi_outcome_events(limit=100)
-        except Exception as exc:
-            self.log_func("SYNC-WARN", "Strategy", "event_fetch", {
-                "reason": "event_fetch_failed", "error": str(exc),
-            })
-            return
-
-        for strategy in self.strategies:
-            try:
-                signals = await strategy.scan(events)
-            except Exception as exc:
-                self.log_func("SYNC-WARN", "Strategy", strategy.strategy_type, {
-                    "reason": "scan_failed", "error": str(exc),
-                })
-                continue
-
-            for group_id, group_signals in self._group_signals(signals).items():
-                if group_id in self._exhausted_arb_groups:
-                    continue
-                await self._execute_strategy_group(strategy, group_id, group_signals)
-
-    def _group_has_leg_beyond_max_tte(self, signals: list, group_id: str, asset_type: str, log_func) -> bool:
-        """TTE filter: skip the whole arbitrage group if any single leg's
-        resolution date is farther out than config.max_tte_days.
-
-        You can't do partial arbitrage with missing legs, so one over-long
-        leg voids the whole group — that capital would otherwise sit locked
-        for months waiting on just that one outcome to resolve.
-        """
-        max_tte_days = float(self.config.max_tte_days)
-        for signal in signals:
-            days_to_expiry = calculate_tte(getattr(signal.market, "expiry_date", None))
-            if days_to_expiry > max_tte_days:
-                log_func("FILTERED", asset_type, group_id, {
-                    "reason": "tte_exceeds_max",
-                    "group_id": group_id,
-                    "leg_token_id": signal.market.market_id,
-                    "leg_expiry": str(getattr(signal.market, "expiry_date", None)),
-                    "days_to_expiry": round(days_to_expiry, 2),
-                    "max_tte_days": max_tte_days,
-                })
-                return True
-        return False
-
-    @staticmethod
-    def _leg_token_id(signal) -> str:
-        return MarketRef.from_market(signal.market).token_for(signal.side)
-
-    async def _execute_strategy_group(self, strategy: Strategy, group_id: str, signals: list):
-        """Execute every leg of one strategy opportunity (e.g. every outcome
-        of one event_sum arb) through the same TradeExecutor used by
-        model-driven trades, via TradeExecutor.execute_arbitrage_group()
-        rather than evaluate_and_execute(): the strategy already vetted the
-        trade's profitability itself (its own min_edge, not config.min_ev),
-        and its leg prices are expected to sit outside the single-market
-        PRICE_FLOOR/PRICE_CEILING band by design.
-
-        Each leg is placed as a limit order and given up to
-        config.arbitrage_order_timeout_seconds to fill (see
-        TradeExecutor.execute_arbitrage_group). Best-effort, not atomic: if
-        every leg gets at least one fill the group is kept; if any leg gets
-        zero fills, the rest are cancelled — real atomicity would require a
-        settlement layer this pipeline doesn't have.
-
-        Whatever comes back is then re-verified against REAL fill data
-        before anything is kept, since neither of the above guarantees a
-        genuinely profitable complementary set:
-        - Group-level profit check: what the filled shares cost (price,
-          plus fees, on held and newly bought legs alike) vs the guaranteed
-          $1 payout per set,
-          required to clear _MIN_ARBITRAGE_MARGIN. If it doesn't,
-          everything bought is sold back — the strategy's own scan-time
-          edge is a stale pre-execution estimate, not a guarantee.
-        - Surplus trim: every leg is sized as a fixed DOLLAR amount, not a
-          fixed SHARE count, so thin books on illiquid legs routinely fill
-          unevenly for the same spend. Shares beyond arb_sets (the
-          smallest leg's fill) aren't part of the guaranteed structure and
-          are sold back immediately, even when the matched portion is
-          genuinely profitable.
-        - Incomplete-group unwind: if even one leg never fills at all,
-          arb_sets is 0 (no complementary set exists without every leg) and
-          whatever DID fill on the other legs is sold back in full rather
-          than held as naked, uncompensated directional exposure.
-        """
-        if not signals:
-            return
-
-        tagged_log = self._tag_log_func(strategy.strategy_type)
-        asset_type = signals[0].market.asset_type
-
-        # The Gate refuses a basket that is fully held (or can't be
-        # completed: a leg held on its other side, or cooling down after an
-        # exit) and otherwise names the legs still missing. Only those are
-        # bought, and only new capital goes through the TTE/budget/trade-count
-        # gates below. `signals` (the full basket) and `held_legs` are kept
-        # for the group-level profitability re-verification further down,
-        # which judges completing the basket against its real total cost:
-        # the sunk cost of what's already held plus what's newly bought.
-        decision = self.gate.can_enter(signals)
-        if isinstance(decision, Skip):
-            tagged_log("SCAN-SKIP", asset_type, group_id, {"reason": decision.reason, **decision.detail})
-            return
-        missing_signals = list(decision.legs)
-        held_legs = list(decision.held)  # (signal, Ledger Holding)
-        held_signals = [signal for signal, _holding in held_legs]
-
-        # What a leg with an unsettled order holds isn't known yet, so the
-        # basket can't be sized or judged around it (_settle_resting_entries).
-        unsettled_held = [holding.token_id for _s, holding in held_legs if holding.order_id]
-        if unsettled_held:
-            tagged_log("SCAN-SKIP", asset_type, group_id, {
-                "reason": "held_leg_order_unsettled", "token_ids": unsettled_held,
-            })
-            return
-
-        if self._group_has_leg_beyond_max_tte(missing_signals, group_id, asset_type, tagged_log):
-            self._exhausted_arb_groups.add(group_id)
-            return
-
-        total_cost = sum(float(s.bet_amount_usd) for s in missing_signals)
-        # Cash has to cover the fees as well; budgets count the cost alone.
-        cash_needed = total_cost + sum(
-            most_fee_on_buy(
-                fee_schedule_or_assumed(s.market.fee_schedule, s.market.market_id), s.bet_amount_usd,
-            )
-            for s in missing_signals
-        )
-        cash_balance = self.account.cash
-
-        # Distinct reject reasons (Point 5): "can't afford it" (wallet cash)
-        # vs "budget exhausted" (this strategy's own daily allocation) are
-        # different failure modes worth telling apart in the log/analytics
-        # layer, so they're no longer folded into one generic reason.
-        if cash_needed > cash_balance:
-            tagged_log("REJECTED", asset_type, group_id, {
-                "reason": "insufficient_cash",
-                "group_id": group_id,
-                "n_legs": len(missing_signals),
-                "total_cost": round(total_cost, 4),
-                "cash_balance": round(cash_balance, 4),
-            })
-            return
-
-        # Every leg is one trade: the basket is reserved whole against the
-        # same daily spend limits, trade counts and max-bet ceiling as a
-        # model entry (Account.reserve()). It is all-or-nothing, so a
-        # partial approval is a rejection too.
-        budget = self.account.reserve("arbitrage", total_cost, trades=len(missing_signals))
-        if isinstance(budget, Refused) or budget.usd < total_cost:
-            reason, detail = (
-                (budget.reason, budget.detail) if isinstance(budget, Refused)
-                else ("insufficient_budget", {"approved_usd": round(budget.usd, 4)})
-            )
-            tagged_log("REJECTED", asset_type, group_id, {
-                "reason": reason,
-                "group_id": group_id,
-                "n_legs": len(missing_signals),
-                "total_cost": round(total_cost, 4),
-                **detail,
-            })
-            self._exhausted_arb_groups.add(group_id)
-            return
-
-        legs = []
-        for signal in missing_signals:
-            shares = whole_cent_shares(signal.bet_amount_usd, signal.price)
-            if not shares or shares <= 0:
-                continue
-            legs.append({
-                "token_id": self._leg_token_id(signal),
-                "price": signal.price,
-                "shares": shares,
-                "side": signal.side,
-                "bet_amount_usd": signal.bet_amount_usd,
-                "asset_type": signal.market.asset_type,
-                "no_token_id": getattr(signal.market, "no_market_id", None),
-                "condition_id": getattr(signal.market, "condition_id", None),
-                "slug": getattr(signal.market, "slug", None),
-                "fee_schedule": signal.market.fee_schedule,
-                "group_id": group_id,
-            })
-
-        result = await self.executor.execute_arbitrage_group(
-            legs=legs,
-            timeout_seconds=float(getattr(self.config, "arbitrage_order_timeout_seconds", 60.0)),
-            log_func=tagged_log,
-        )
-
-        fills: dict = dict(result.get("fills") or {})
-        fees: dict = dict(result.get("fees") or {})
-        arb_sets = float(result.get("arb_sets", 0.0) or 0.0)
-
-        # Every share that filled is a real entry, whatever happens to the
-        # basket below (kept, trimmed or unwound): record each leg's fill
-        # in the Ledger now, and each sale back as it happens. A leg whose
-        # order may still be resting is recorded at its ordered size with the
-        # order id, to be settled on a later tick (_settle_resting_entries);
-        # the basket below is judged on what it has matched so far.
-        # Each filled leg is also one trade in the Account, spending what the
-        # Ledger records for it (filled shares x price, so a restart restores
-        # the same figure), and cash is re-read from the Venue.
-        unsettled: dict = dict(result.get("unsettled") or {})
-        ordered = {leg["token_id"]: leg["shares"] for leg in legs}
-        for signal in missing_signals:
-            tid = self._leg_token_id(signal)
-            resting = unsettled.get(tid)
-            shares = float(fills.get(tid, 0.0))
-            if resting is not None:
-                shares = max(shares, float(ordered[tid]))
-            self._record_arbitrage_entry(signal, group_id, shares, **(resting or {}))
-            if shares > 0:
-                self.account.record_fill("arbitrage", shares * float(signal.price))
-        self.account.refresh()
-
-        def _sell_back(signal, tid, shares, reason):
-            sell_orders.sell(
-                self.executor, self.ledger, tagged_log, token_id=tid, shares=float(shares),
-                price=self._current_price(tid, signal.price), reason=reason, at=self._stamp(), strategy="arbitrage",
-                side=signal.side, market_name=signal.market.market_name,
-            )
-
-        # Cap the guaranteed-set size by the ALREADY-HELD legs' real share
-        # counts too, not just this attempt's fills. A top-up buy is sized
-        # to the same fixed trade_size_usd as any other leg, so it can land
-        # far more shares per dollar on a newly-added, cheap long-shot leg
-        # than the originally-bought legs hold (e.g. a long-shot candidate
-        # at $0.02 buys ~50 shares/$1; legs bought earlier around $0.25
-        # might only hold ~4 shares each) — the true guaranteed structure
-        # is bounded by the SCARCEST leg across the WHOLE basket, held or
-        # new, not just what got bought in this one attempt.
-        if arb_sets > 0 and held_legs:
-            arb_sets = min(arb_sets, min(float(holding.shares) for _s, holding in held_legs))
-
-        # Group-level guaranteed-profit re-verification against REAL fills.
-        # EventSumStrategy's own scan-time edge check (sum of lastTradePrice
-        # snapshots vs a flat fee estimate) is a stale, pre-execution
-        # estimate — it never re-confirms against what was actually filled,
-        # and every leg is sized as a FIXED DOLLAR AMOUNT
-        # (signal.bet_amount_usd), not a fixed share count, so on the thin
-        # order books typical of these long-shot outcome markets, the same
-        # dollar spend buys unequal share counts per leg. A leg's cost is
-        # what its filled shares cost: the price (the spend the Account and
-        # Ledger record, filled shares x price) plus the Venue's fees on the
-        # fill. A partial fill leaves the rest of bet_amount_usd unspent.
-        #
-        # held_signals' cost is sunk — already spent whether or not this
-        # top-up completes the basket — but still counts toward whether the
-        # COMPLETE basket clears the guaranteed-profit margin: ignoring it
-        # would let a basket with an expensive already-held leg look
-        # "profitable" forever just because today's missing leg is cheap,
-        # even though the finished basket, taken as a whole, costs more
-        # than its $1 guaranteed payout.
-        if arb_sets > 0:
-            per_leg_unit_cost: dict = {}
-            for signal in missing_signals:
-                tid = self._leg_token_id(signal)
-                filled = fills.get(tid, 0.0)
-                if filled > 0:
-                    per_leg_unit_cost[tid] = float(signal.price) + fees.get(tid, 0.0) / filled
-
-            # The Ledger records no fees, so a held leg's is recomputed from
-            # its entry price and its market's current schedule (approximate
-            # if the schedule changed since the entry).
-            held_unit_costs = [
-                fee_schedule_or_assumed(s.market.fee_schedule, s.market.market_id)
-                .cost_per_share(holding.entry_price)
-                for s, holding in held_legs
-            ]
-
-            guaranteed_payout = arb_sets * 1.0
-            guaranteed_cost = (
-                sum(unit_cost * arb_sets for unit_cost in per_leg_unit_cost.values())
-                + sum(unit_cost * arb_sets for unit_cost in held_unit_costs)
-            )
-            net_edge = guaranteed_payout - guaranteed_cost
-
-            if net_edge < guaranteed_payout * _MIN_ARBITRAGE_MARGIN:
-                # Real fills don't clear a genuine margin after real costs.
-                # Keeping this would just be naked directional risk on
-                # whichever illiquid long-shot outcomes happened to fill —
-                # not arbitrage. Unwind what was newly bought this attempt
-                # (held_signals' shares are sunk from an earlier attempt —
-                # not this one's to unwind; leaving them held merely
-                # reverts to the same partial-basket state this attempt
-                # started from, eligible for another top-up try later).
-                for signal in missing_signals:
-                    tid = self._leg_token_id(signal)
-                    filled = fills.get(tid, 0.0)
-                    if filled > 0:
-                        _sell_back(signal, tid, filled, "ARBITRAGE-UNWIND")
-
-                tagged_log("REJECTED", asset_type, group_id, {
-                    "reason": "not_profitable_after_real_fills",
-                    "group_id": group_id,
-                    "n_legs": len(missing_signals),
-                    "arb_sets": arb_sets,
-                    "guaranteed_cost": round(guaranteed_cost, 4),
-                    "guaranteed_payout": round(guaranteed_payout, 4),
-                    "net_edge": round(net_edge, 4),
-                    "required_margin": _MIN_ARBITRAGE_MARGIN,
-                })
-                self._exhausted_arb_groups.add(group_id)
-                return
-
-        # Trim every leg down to arb_sets (the guaranteed matched set).
-        # Anything beyond it is naked, one-sided exposure — not part of the
-        # guaranteed structure (see TradeExecutor.execute_arbitrage_group's
-        # docstring) — sold back immediately rather than kept as an
-        # unintended directional bet. This single rule covers two distinct
-        # cases the same way:
-        #   - arb_sets > 0 and the group passed the profitability check
-        #     above: trims real surplus from a leg whose illiquid book
-        #     happened to fill more for the same fixed dollar spend.
-        #   - arb_sets == 0 because at least one leg in the group never
-        #     filled at all: every OTHER leg's fill (excess over 0) gets
-        #     sold back in full. A complementary-set arb needs every leg —
-        #     if one outcome never got bought, whatever filled on the
-        #     others is pure directional risk on markets that resolve
-        #     however they resolve, not a guaranteed structure, regardless
-        #     of how "good" those individual fills looked.
-        unwound_incomplete_group = False
-        for signal in missing_signals:
-            tid = self._leg_token_id(signal)
-            filled = fills.get(tid, 0.0)
-            excess = round(filled - arb_sets, 4)
-            if excess > 0:
-                _sell_back(signal, tid, excess, "ARBITRAGE-UNWIND" if arb_sets <= 0 else "ARBITRAGE-TRIM")
-                if arb_sets <= 0:
-                    unwound_incomplete_group = True
-                fills[tid] = arb_sets
-
-        if unwound_incomplete_group:
-            tagged_log("REJECTED", asset_type, group_id, {
-                "reason": "group_incomplete_unwound_partial_fills",
-                "group_id": group_id,
-                "n_legs": len(missing_signals),
-                "unfilled": result.get("unfilled", []),
-            })
-            self._exhausted_arb_groups.add(group_id)
-            return
-
-        executed_legs = 0
-        for signal in missing_signals:
-            token_id = self._leg_token_id(signal)
-            filled_shares = float(fills.get(token_id, 0.0))
-            executed = filled_shares > 0.0
-
-            tagged_log("STRATEGY-LEG", signal.market.asset_type, token_id, {
-                "group_id": group_id,
-                "market_name": signal.market.market_name,
-                "reasoning": signal.reasoning,
-                "edge": round(signal.edge, 4),
-                "price": round(signal.price, 4),
-                "bet_usd": round(signal.bet_amount_usd, 2),
-                "shares": filled_shares,
-                "side": signal.side,
-                "executed": bool(executed),
-                "order_unsettled": token_id in unsettled,
-            })
-
-            if executed:
-                executed_legs += 1
-
-        tagged_log("STRATEGY-GROUP", asset_type, group_id, {
-            "group_id": group_id,
-            "strategy_type": strategy.strategy_type,
-            "n_legs": len(missing_signals),
-            "legs_already_held": len(held_signals),
-            "legs_total_in_basket": len(signals),
-            "executed_legs": executed_legs,
-            "success": result["success"],
-            "arb_sets": arb_sets,
-            "surplus": {},  # any real surplus was trimmed above
-            "edge": round(signals[0].edge, 4),
-            "total_cost": round(total_cost, 4),
-        })
-
     async def _stage_hunt(self):
         """Run market discovery off the event loop.
 
@@ -654,7 +187,7 @@ class SequentialTradingPipeline:
         (see PolymarketScannerHunter.get_active_markets / CryptoHunter.hunt)
         — calling it directly would block this coroutine's single-threaded
         event loop for the whole scan, starving every other stage (including
-        the arbitrage strategy scan) until it returns. asyncio.to_thread
+        every other stage) until it returns. asyncio.to_thread
         runs it on a worker thread instead, so the loop stays free.
         """
         t0 = time.monotonic()
@@ -876,7 +409,7 @@ class SequentialTradingPipeline:
 
         # The Account caps the Kelly size at the max-bet ceiling and what is
         # left of today's budget, or refuses it (budget spent, daily trade
-        # count reached): the same rules arbitrage baskets go through.
+        # count reached).
         target_bet = candidate.kelly_bet_usd
         budget = self.account.reserve("crypto", target_bet)
         if isinstance(budget, Refused):
@@ -994,43 +527,6 @@ class SequentialTradingPipeline:
         self.venue = venue
         self.log_func("MODE-SWITCH", "Engine", wanted, {"from": current, "to": wanted})
 
-    def _current_price(self, token_id: str, fallback: float) -> float:
-        """The Venue's current price of a held token: what a sale's floor is
-        measured from. *fallback* (the scan-time price) when the Venue doesn't
-        show the position."""
-        try:
-            for position in self.venue.open_positions():
-                if str(position.token_id) == str(token_id) and position.current_price > 0:
-                    return float(position.current_price)
-        except PositionsUnavailable:
-            pass
-        return float(fallback)
-
-    def _record_arbitrage_entry(
-        self, signal, group_id: str, shares: float,
-        order_id: Optional[str] = None, cancelled: bool = False,
-    ) -> None:
-        """Record one arbitrage leg entry in the Ledger, tagged with its
-        basket's group_id. Entry price is the leg's limit price. *shares* is
-        what filled, or what was ordered while *order_id* is unsettled."""
-        if self.ledger is None or shares <= 0:
-            return
-        self.ledger.record_entry(
-            token_id=self._leg_token_id(signal),
-            condition_id=getattr(signal.market, "condition_id", None),
-            side=signal.side,
-            shares=shares,
-            price=float(signal.price),
-            venue=self.venue.name,
-            strategy="arbitrage",
-            asset_type=signal.market.asset_type,
-            market_name=signal.market.market_name,
-            group_id=group_id,
-            order_id=order_id,
-            order_cancelled=cancelled,
-            at=self._stamp(),
-        )
-
     def _stamp(self) -> str:
         """The pipeline's clock as a Ledger time, so recorded entries fall
         on the same budget day the Account reads them back for."""
@@ -1098,8 +594,7 @@ class SequentialTradingPipeline:
         """One engine loop iteration: mode switch, sync, resolution and exits
         (PortfolioManager), the end-of-tick step (settle, reconcile, publish
         status), then new entries (unless paused)."""
-        if self.account.daily_reset(self.clock()):
-            self._exhausted_arb_groups.clear()
+        self.account.daily_reset(self.clock())
 
         self._apply_mode_request()
 
@@ -1112,8 +607,6 @@ class SequentialTradingPipeline:
 
         if account.drawdown_paused:
             return  # circuit breaker: skip new-entry scanning/execution below
-
-        await self._stage_strategy_scan()
 
         stage1 = await self._stage_hunt()
         if not stage1:

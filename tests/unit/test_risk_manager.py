@@ -354,24 +354,6 @@ def test_arbitrage_position_skipped_entirely_when_disabled(ledger):
     assert "crypto_tok" in bridge.position_analytics
 
 
-def test_arbitrage_position_processed_normally_when_enabled(ledger):
-    """Sanity check: the gate only fires when the flag is off -- the same
-    arbitrage-tagged position is exited normally when ENABLE_ARBITRAGE is on."""
-    pm, bridge, executor = _make_pm(ledger=ledger)
-    assert pm.enable_arbitrage is True
-
-    arb_pos = _pos(pnl_ratio=0.99, token_id="arb_tok")
-    _enter(ledger, "arb_tok", strategy="arbitrage", asset_type="Arbitrage::EventSum")
-    executor.get_open_positions.side_effect = [[arb_pos], []]
-    executor.sell_position.return_value = SOLD_ALL
-
-    log_levels = []
-    pm.manage_portfolio(lambda level, *a, **kw: log_levels.append(level))
-
-    executor.sell_position.assert_called_once()
-    assert "TAKE-PROFIT" in log_levels
-
-
 def test_wang_edge_decay_skipped_without_raw_probability():
     # No Ledger holding -> nothing to re-evaluate;
     # falls through to the existing P&L-based checks untouched.
