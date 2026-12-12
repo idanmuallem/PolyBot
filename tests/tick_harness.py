@@ -2,7 +2,7 @@
 one tick at a time through SequentialTradingPipeline.tick().
 
     pipeline, ctx, rows = make_tick_pipeline(tmp_path, paper=FakeVenue(), live=live_fake())
-    data_manager.write_live_trading_requested(ctx.db_path, True)
+    sw.write_live_trading_requested(ctx.db_path, True)
     await pipeline.tick()
 
 Hunting finds nothing (QuietScanner) and arbitrage is off unless a test
@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-import ui.data_manager as dm
+import store.writer as sw
 from core.bridge import DataBridge
 from core.trading_config import TradingConfig
 from core.wallet_context import WalletContext
@@ -97,7 +97,7 @@ def make_tick_pipeline(
     from trading.decision_pipeline import SequentialTradingPipeline
 
     db_path = str(tmp_path / "trades.db")
-    dm.init_db(db_path)
+    sw.init_db(db_path)
     config = config or TradingConfig(
         trading_mode="dry_run" if active == "paper" else "live_run",
         min_ev=0.30, bankroll_usd=1000.0, daily_limit_usd=15.0, max_bet_size_usd=3.0,

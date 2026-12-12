@@ -35,7 +35,7 @@ def _echarts(options: dict, height: int = 350) -> None:
 
 
 def render_ev_chart(items: list[dict]):
-    """`items` is data_manager.get_latest_ev_by_token()'s result — already
+    """`items` is store_reader.get_latest_ev_by_token()'s result — already
     sorted by EV descending and capped at the desired count."""
     st.subheader("EV by Market")
     if not items:
@@ -79,9 +79,9 @@ def render_ev_chart(items: list[dict]):
     }, height=380)
 
 
-def render_equity_curve(data_manager, db_path: str):
+def render_equity_curve(reader, db_path: str):
     st.subheader("Equity Curve")
-    df = data_manager.get_equity_curve(db_path)
+    df = reader.get_equity_curve(db_path)
     if df.empty:
         st.info("No equity history available yet.")
         return
@@ -126,7 +126,7 @@ def render_equity_curve(data_manager, db_path: str):
 
 
 def render_activity_chart(level_counts: dict):
-    """`level_counts` is data_manager.get_level_counts()'s result (level ->
+    """`level_counts` is store_reader.get_level_counts()'s result (level ->
     count), replacing the old in-memory bridge.level_counts."""
     counts = {k: v for k, v in level_counts.items() if v > 0}
     if not counts:
@@ -191,8 +191,8 @@ def _readable_market_name(pos: dict, market_names: dict) -> str:
 
 def render_positions(positions: list[dict], market_names: dict | None = None,
                      unrealized_pnl: float = 0.0):
-    """`positions` is data_manager.read_open_positions()'s result;
-    `market_names` is data_manager.get_position_market_names()'s result
+    """`positions` is store_reader.read_open_positions()'s result;
+    `market_names` is store_reader.get_position_market_names()'s result
     (token_id -> name, from the Ledger); `unrealized_pnl` is the engine's
     published figure (engine_status, computed by Ledger.unrealized_pnl),
     shown as-is so the dashboard and risk logic agree."""
@@ -243,7 +243,7 @@ def render_positions(positions: list[dict], market_names: dict | None = None,
 
 
 def render_transactions_table(df: pd.DataFrame):
-    """`df` is data_manager.fetch_transactions()'s result — one row per buy
+    """`df` is store_reader.fetch_transactions()'s result — one row per buy
     (entry) or sell/expiry (exit), newest first."""
     st.subheader("Transactions")
     if df is None or df.empty:

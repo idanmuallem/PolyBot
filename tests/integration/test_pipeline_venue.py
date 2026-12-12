@@ -8,7 +8,8 @@ between the Venue's holdings and the Ledger's.
 """
 import pytest
 
-import ui.data_manager as dm
+import store.writer as sw
+import store.reader as sr
 from tests.tick_harness import levels, live_fake, make_tick_pipeline
 from trading.fake_venue import FakeVenue
 from trading.venue import MarketRef
@@ -23,7 +24,7 @@ async def test_live_request_takes_effect_at_the_next_tick(tmp_path):
     paper, live = FakeVenue(cash=300.0), live_fake(cash=55.0)
     pipeline, ctx, rows = make_tick_pipeline(tmp_path, paper=paper, live=live)
 
-    dm.write_live_trading_requested(ctx.db_path, True)
+    sw.write_live_trading_requested(ctx.db_path, True)
     assert ctx.executor.venue is paper  # nothing changes mid-tick
 
     await pipeline.tick()
@@ -38,11 +39,11 @@ async def test_live_request_takes_effect_at_the_next_tick(tmp_path):
 async def test_paper_request_switches_back(tmp_path):
     paper, live = FakeVenue(cash=300.0), live_fake(cash=55.0)
     pipeline, ctx, _ = make_tick_pipeline(tmp_path, paper=paper, live=live, active="live")
-    dm.write_live_trading_requested(ctx.db_path, True)
+    sw.write_live_trading_requested(ctx.db_path, True)
     await pipeline.tick()
     assert pipeline.venue is live
 
-    dm.write_live_trading_requested(ctx.db_path, False)
+    sw.write_live_trading_requested(ctx.db_path, False)
     await pipeline.tick()
 
     assert pipeline.venue is paper
@@ -55,7 +56,7 @@ async def test_live_request_without_a_live_venue_stays_on_paper_and_says_so_once
     """Live without a usable client never trades: the switch is refused."""
     paper = FakeVenue(cash=300.0)
     pipeline, ctx, rows = make_tick_pipeline(tmp_path, paper=paper)
-    dm.write_live_trading_requested(ctx.db_path, True)
+    sw.write_live_trading_requested(ctx.db_path, True)
 
     await pipeline.tick()
     await pipeline.tick()
@@ -80,7 +81,7 @@ def _hold(venue, ledger, side="YES", usd=4.0, yes_price=0.40):
 async def test_resolution_is_recorded_under_the_venue_that_held_it(tmp_path):
     live = live_fake(cash=100.0)
     pipeline, ctx, _ = make_tick_pipeline(tmp_path, paper=FakeVenue(), live=live, active="live")
-    dm.write_live_trading_requested(ctx.db_path, True)
+    sw.write_live_trading_requested(ctx.db_path, True)
     _hold(live, ctx.ledger)  # 10 shares at 0.40
     live.close_market(BTC, "YES")
 
@@ -96,7 +97,7 @@ async def test_resolution_is_recorded_under_the_venue_that_held_it(tmp_path):
 async def test_paper_positions_keep_resolving_while_trading_live(tmp_path):
     paper = FakeVenue(cash=100.0)
     pipeline, ctx, _ = make_tick_pipeline(tmp_path, paper=paper, live=live_fake(), active="live")
-    dm.write_live_trading_requested(ctx.db_path, True)
+    sw.write_live_trading_requested(ctx.db_path, True)
     _hold(paper, ctx.ledger)
     paper.close_market(BTC, "NO")
 
@@ -200,7 +201,7 @@ def _clocked_live_pipeline(tmp_path):
     live = live_fake(cash=100.0)
     live.rest_buys()
     pipeline, ctx, rows = make_tick_pipeline(tmp_path, live=live, active="live", clock=lambda: now["t"])
-    dm.write_live_trading_requested(ctx.db_path, True)
+    sw.write_live_trading_requested(ctx.db_path, True)
     return pipeline, ctx, rows, live, now
 
 
@@ -373,7 +374,7 @@ async def test_a_live_model_entry_records_its_resting_order_id(tmp_path):
         tmp_path, live=live, active="live", config=_config(trading_mode="live_run"),
         scanner=FixedMarketScanner(market, live_truth=97_000.0),
     )
-    dm.write_live_trading_requested(ctx.db_path, True)
+    sw.write_live_trading_requested(ctx.db_path, True)
 
     with patch("brains.crypto.HybridCryptoBrain._calculate_probability", return_value=0.70):
         await pipeline.tick()
@@ -427,8 +428,8 @@ async def test_engine_status_names_the_active_venue(tmp_path):
     pipeline, ctx, _ = make_tick_pipeline(tmp_path, paper=paper, live=live)
 
     await pipeline.tick()
-    assert dm.trading_venue(ctx.db_path) == "paper"
+    assert sr.trading_venue(ctx.db_path) == "paper"
 
-    dm.write_live_trading_requested(ctx.db_path, True)
+    sw.write_live_trading_requested(ctx.db_path, True)
     await pipeline.tick()
-    assert dm.trading_venue(ctx.db_path) == "live"
+    assert sr.trading_venue(ctx.db_path) == "live"

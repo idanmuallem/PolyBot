@@ -25,7 +25,7 @@ def _position(token_id="tok1", side="YES", shares=10.0, initial_price=0.40,
 
 def _position_row(token_id="tok1", side="YES", shares=10.0, initial_price=0.40,
                    current_price=0.50, value=5.0, pnl_ratio=0.25):
-    """render_positions() now takes data_manager.read_open_positions()'s
+    """render_positions() now takes store_reader.read_open_positions()'s
     result — plain dicts, one row per open position — rather than a bridge
     with live Position objects (see the process split in run_engine.py)."""
     return {

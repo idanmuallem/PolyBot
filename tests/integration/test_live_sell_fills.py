@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-import ui.data_manager as dm
+import store.writer as sw
 from tests.tick_harness import levels, live_fake, make_tick_pipeline
 from trading.fake_venue import FakeVenue
 from trading.gate import MAX_EXIT_ATTEMPTS
@@ -20,7 +20,7 @@ BTC = MarketRef(yes_token_id="btc-yes", no_token_id="btc-no", condition_id="0xbt
 
 def _engine(tmp_path, live):
     pipeline, ctx, rows = make_tick_pipeline(tmp_path, paper=FakeVenue(), live=live, active="live")
-    dm.write_live_trading_requested(ctx.db_path, True)
+    sw.write_live_trading_requested(ctx.db_path, True)
     return pipeline, ctx, rows
 
 
@@ -129,7 +129,7 @@ async def test_an_unread_live_sale_is_followed_after_switching_to_paper(tmp_path
     live.fail_order_reads()
     await pipeline.tick()
 
-    dm.write_live_trading_requested(ctx.db_path, False)
+    sw.write_live_trading_requested(ctx.db_path, False)
     live.restore_order_reads()
     await pipeline.tick()
 
@@ -158,7 +158,7 @@ async def test_a_stuck_sale_does_not_block_raising_cash_elsewhere(tmp_path):
     pipeline, ctx, _ = make_tick_pipeline(
         tmp_path, paper=FakeVenue(), live=live, active="live", clock=lambda: now[0],
     )
-    dm.write_live_trading_requested(ctx.db_path, True)
+    sw.write_live_trading_requested(ctx.db_path, True)
     live.list_market(BTC, yes_price=0.40)
     live.buy(BTC, "YES", 4.0)
     ctx.ledger.record_entry(token_id="btc-yes", condition_id="0xbtc", side="YES", shares=10.0,

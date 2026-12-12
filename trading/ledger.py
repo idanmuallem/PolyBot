@@ -642,7 +642,7 @@ class Ledger:
 
 def init_schema(conn) -> None:
     """Create the Ledger tables if missing. Idempotent; also called from
-    ui.data_manager.init_db so both processes see the same schema."""
+    store.writer.init_db so both processes see the same schema."""
     for statement in _SCHEMA:
         conn.execute(statement)
     for table, column, col_type in _ADDED_COLUMNS:

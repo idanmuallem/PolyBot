@@ -3,7 +3,7 @@
 Run via `docker exec polybot python3 config/ci/count_hunt_history.py` —
 always from inside the running container, never against the host-side
 trades.db file directly: trades.db is opened in WAL mode
-(ui/data_manager.py) and bind-mounted into the container as a single file
+(store/writer.py) and bind-mounted into the container as a single file
 (see .github/workflows/deploy.yml's `docker run -v`), so the *-wal sidecar
 holding not-yet-checkpointed writes lives only in the container's
 filesystem — reading the host copy directly can undercount.

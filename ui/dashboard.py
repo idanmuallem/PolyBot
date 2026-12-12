@@ -16,7 +16,8 @@ import time  # noqa: E402
 import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 
-import ui.data_manager as data_manager  # noqa: E402
+import store.reader as store_reader  # noqa: E402
+import store.writer as store_writer  # noqa: E402
 from core.polymarket_client import PolymarketClient  # noqa: E402
 from core.bridge import get_bridge, DataBridge  # noqa: E402
 from core.runtime_env import get_env as _get_env, restore_wallet_state, validate_runtime_env  # noqa: E402
@@ -81,7 +82,7 @@ def _fetch_live_balance() -> tuple[float, bool]:
 # runs as its own OS process (run_engine.py), started at container boot
 # regardless of whether anyone ever opens this dashboard — see
 # config/Docker/entrypoint.sh. This module is purely a reader: everything
-# below comes from trades.db (see ui/data_manager.py's engine_status/
+# below comes from trades.db (see ui/store_reader.py's engine_status/
 # engine_control/open_positions tables), never from an in-process engine
 # thread.
 
@@ -118,22 +119,22 @@ _bootstrap()
 # dashboard-only for the 5 days after) as it happened instead of days later.
 def _render_engine_health_banner() -> None:
     """Warn loudly, right on the dashboard, when the engine hasn't written
-    engine_status in over data_manager.ENGINE_STALE_AFTER. The engine updates this row on
+    engine_status in over store_reader.ENGINE_STALE_AFTER. The engine updates this row on
     every loop tick (~2s — see run_forever() in trading/decision_pipeline.py),
     so a multi-minute gap means the process is gone, not just busy."""
-    status = data_manager.read_engine_status(wallet_ctx.db_path)
+    status = store_reader.read_engine_status(wallet_ctx.db_path)
     updated_at_raw = status.get("updated_at") if status else None
 
     if not updated_at_raw:
         st.error("⚠️ ENGINE DOWN — no engine activity has ever been recorded for this wallet.")
         return
 
-    age = data_manager.engine_status_age(updated_at_raw)
+    age = store_reader.engine_status_age(updated_at_raw)
     if age is None:
         st.error(f"⚠️ ENGINE STATUS UNREADABLE — updated_at={updated_at_raw!r}")
         return
 
-    if age > data_manager.ENGINE_STALE_AFTER:
+    if age > store_reader.ENGINE_STALE_AFTER:
         st.error(
             f"⚠️ ENGINE DOWN — last activity {updated_at_raw} "
             f"({int(age.total_seconds() // 60)} min ago). The dashboard is still "
@@ -182,7 +183,7 @@ def _render_global_kpis() -> None:
 # ---------------------------------------------------------------------------
 
 def _render_hunter_history_table() -> None:
-    history_df = data_manager.fetch_latest_history(wallet_ctx.db_path, limit=80)
+    history_df = store_reader.fetch_latest_history(wallet_ctx.db_path, limit=80)
     if history_df.empty:
         st.info("No hunt history yet. Engine is scanning markets...")
         return
@@ -224,7 +225,7 @@ def _render_compact_terminal_feed() -> None:
     # Was bridge.terminal_logs (an in-memory rolling deque, filled live by
     # the engine's log_func) — now derived from hunt_history, since the
     # engine that fills it runs in a separate process (see run_engine.py).
-    logs = data_manager.get_terminal_feed(wallet_ctx.db_path, limit=20)
+    logs = store_reader.get_terminal_feed(wallet_ctx.db_path, limit=20)
     if not logs:
         st.info("No terminal logs yet.")
         return
@@ -239,7 +240,7 @@ def _render_hunter_view() -> None:
     with col2:
         _render_compact_terminal_feed()
     st.markdown("#### Activity Breakdown")
-    render_activity_chart(data_manager.get_level_counts(wallet_ctx.db_path))
+    render_activity_chart(store_reader.get_level_counts(wallet_ctx.db_path))
 
 
 # ---------------------------------------------------------------------------
@@ -248,18 +249,18 @@ def _render_hunter_view() -> None:
 
 def _render_portfolio_view() -> None:
     st.markdown("### Portfolio")
-    positions = data_manager.read_open_positions(wallet_ctx.db_path)
-    status = data_manager.read_engine_status(wallet_ctx.db_path) or {}
+    positions = store_reader.read_open_positions(wallet_ctx.db_path)
+    status = store_reader.read_engine_status(wallet_ctx.db_path) or {}
     render_positions(
         positions,
-        market_names=data_manager.get_position_market_names(wallet_ctx.db_path),
+        market_names=store_reader.get_position_market_names(wallet_ctx.db_path),
         unrealized_pnl=float(status.get("unrealized_pnl") or 0.0),
     )
     st.markdown("#### EV by Market")
-    render_ev_chart(data_manager.get_latest_ev_by_token(wallet_ctx.db_path, limit=15))
+    render_ev_chart(store_reader.get_latest_ev_by_token(wallet_ctx.db_path, limit=15))
     st.markdown("#### Transactions")
-    render_transactions_table(data_manager.fetch_transactions(
-        wallet_ctx.db_path, limit=100, venue=data_manager.trading_venue(wallet_ctx.db_path),
+    render_transactions_table(store_reader.fetch_transactions(
+        wallet_ctx.db_path, limit=100, venue=store_reader.trading_venue(wallet_ctx.db_path),
     ))
 
 
@@ -289,7 +290,7 @@ def _compute_balance_snapshot() -> tuple[float, float, float, float]:
     (Total PnL = Balance - Total Deposits) rather than by two separately
     maintained copies of the same formula drifting apart.
     """
-    status = data_manager.read_engine_status(wallet_ctx.db_path) or {}
+    status = store_reader.read_engine_status(wallet_ctx.db_path) or {}
     is_paper_mode = not getattr(bridge, "live_trading", False)
     cash = float(status.get("current_balance", 0.0) or 0.0)
     holdings = float(status.get("open_position_value", 0.0) or 0.0)
@@ -299,7 +300,7 @@ def _compute_balance_snapshot() -> tuple[float, float, float, float]:
     # is never topped up mid-run) — use it directly rather than
     # starting_balance, which is derived from the *most recent* balance
     # snapshot on every process restart (see restore_runtime_state() in
-    # ui/data_manager.py), not the true original deposit. Live mode has no
+    # ui/store_reader.py), not the true original deposit. Live mode has no
     # such constant to fall back on, so starting_balance is the best
     # available approximation there — but it carries that same
     # restart-drift caveat, AND doesn't account for multiple real-world
@@ -322,10 +323,10 @@ def _render_balance_stats_row() -> None:
 
     # Trade history of the current trading mode only: Dry run and Live run
     # results never mix.
-    venue = data_manager.trading_venue(wallet_ctx.db_path)
-    stats = data_manager.get_trade_stats(wallet_ctx.db_path, venue=venue)
-    closed_deltas = data_manager.get_closed_trade_deltas(wallet_ctx.db_path, venue=venue)
-    open_deltas = data_manager.open_position_deltas(wallet_ctx.db_path, venue=venue)
+    venue = store_reader.trading_venue(wallet_ctx.db_path)
+    stats = store_reader.get_trade_stats(wallet_ctx.db_path, venue=venue)
+    closed_deltas = store_reader.get_closed_trade_deltas(wallet_ctx.db_path, venue=venue)
+    open_deltas = store_reader.open_position_deltas(wallet_ctx.db_path, venue=venue)
 
     c1, c2, c3 = st.columns(3)
     c1.metric("Cash",           fmt_dollars(cash))
@@ -342,10 +343,10 @@ def _render_balance_stats_row() -> None:
 def _render_equity_chart() -> None:
     if not getattr(bridge, "live_trading", False):
         from ui.components import render_paper_equity_curve
-        snapshots = data_manager.get_paper_snapshots(wallet_ctx.db_path)
+        snapshots = store_reader.get_paper_snapshots(wallet_ctx.db_path)
         render_paper_equity_curve(snapshots)
     else:
-        render_equity_curve(data_manager, wallet_ctx.db_path)
+        render_equity_curve(store_reader, wallet_ctx.db_path)
 
 
 # The equity chart is an iframe (_echarts() -> components.html()): every
@@ -421,7 +422,7 @@ def _record_trading_mode() -> None:
     """The operator toggled: record the selection. The engine runs as a
     separate process (see run_engine.py) and polls it once per loop tick."""
     selected = bool(st.session_state["live_trading"])
-    data_manager.write_live_trading_requested(wallet_ctx.db_path, selected)
+    store_writer.write_live_trading_requested(wallet_ctx.db_path, selected)
     bridge.live_trading = selected
 
 
@@ -454,7 +455,7 @@ with st.sidebar:
 
     # Was bridge.watch_only (engine-written in-process) — now read from
     # engine_status (DB), since the engine that sets it runs separately.
-    _engine_status = data_manager.read_engine_status(wallet_ctx.db_path)
+    _engine_status = store_reader.read_engine_status(wallet_ctx.db_path)
     if _engine_status and _engine_status.get("watch_only"):
         st.warning("Watch-Only mode enabled by Balance Guard")
 

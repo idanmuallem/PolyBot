@@ -174,9 +174,13 @@ PolyBot/
 │       ├── base.py             # Strategy interface, StrategySignal
 │       └── event_sum.py        # EventSumStrategy: intra-event outcome-sum mispricing
 │
+├── store/                      # trades.db access shared by engine and dashboard
+│   ├── writer.py               # Schema init, engine writes (events, status, positions, snapshots)
+│   ├── reader.py               # Dashboard/CI queries and display shaping
+│   └── db.py                   # Connection helper
+│
 ├── ui/                         # Streamlit dashboard
 │   ├── dashboard.py            # Main app: engine startup, layout, live refresh
-│   ├── data_manager.py         # SQLite schema, trade/event logging, stats queries
 │   └── components.py           # Equity curve, EV chart, correlation matrix, positions table
 │
 ├── tests/
