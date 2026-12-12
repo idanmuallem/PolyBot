@@ -7,7 +7,7 @@
 - the post-exit cooldown, which the Gate owns.
 
 `can_exit(position)` answers Ok or Skip(reason) for every exit path
-(take-profit, stop-loss, edge decay, EV convergence, portfolio cull,
+(take-profit, stop-loss, EV convergence, portfolio cull,
 opportunity swap, free-up-capital): a token with a sell order whose fill is
 still unread (Ledger) isn't sold again until it is read. Each path reports its sell attempt with
 `record_exit_attempt`, which counts failures toward the attempt cap and

@@ -64,8 +64,8 @@ def main():
             print("  closest to clearing:")
             for p in sorted(ev_rows, key=lambda p: -float(p["ev"]))[:5]:
                 print(f"    ev={float(p['ev']):.3f} side={p.get('side')} "
-                      f"brain={p.get('pre_prob')} post={p.get('wang_fair_value')} "
-                      f"k={p.get('wang_lambda')}  {str(p.get('market_name'))[:55]}")
+                      f"brain={p.get('pre_prob')} post={p.get('post_prob')} "
+                      f"k={p.get('entry_k')}  {str(p.get('market_name'))[:55]}")
 
 
 if __name__ == "__main__":

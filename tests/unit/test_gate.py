@@ -124,7 +124,7 @@ def test_refuses_inside_the_post_exit_cooldown_on_either_token(ledger):
 
 
 @pytest.mark.parametrize("reason", [
-    "STOP-LOSS", "WANG-EDGE-DECAY", "EV-CONVERGENCE", "PORTFOLIO-CULL", "OPPORTUNITY-SWAP",
+    "STOP-LOSS", "EV-CONVERGENCE", "PORTFOLIO-CULL", "OPPORTUNITY-SWAP",
 ])
 def test_every_loss_type_exit_starts_a_24h_cooldown(ledger, reason):
     gate = Gate(ledger)

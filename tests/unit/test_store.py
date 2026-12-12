@@ -193,25 +193,26 @@ def test_fetch_transactions_shows_unconfirmed_expiry(db):
 
 # ── process_logs_for_display: Phase 7 analytics columns ──────────────────────
 
-def test_display_table_surfaces_wang_and_strategy_columns(db):
+def test_display_table_surfaces_pricing_and_strategy_columns(db):
     bridge = DataBridge()
     payload = {
         "market_name": "BTC >100k", "price": 0.40, "post_prob": 0.55, "ev": 0.375,
-        "pre_prob": 0.50, "wang_lambda": 0.15, "wang_fair_value": 0.55,
-        "wang_edge": 0.15, "strategy_type": "model",
+        "pre_prob": 0.50, "entry_k": 0.4,
+        "edge": 0.15, "strategy_type": "model",
         "kelly_fraction_used": 0.25, "correlation_exposure": 0.3,
     }
     sw.log_event(bridge, "TRACK", "Crypto::BTC", "tok1", payload, db_path=db)
 
     table = sr.fetch_latest_history(db, limit=10)
 
-    for col in ("Strategy", "Raw Prob", "Entry k", "Wang FV", "Wang Edge", "Kelly Frac", "Correlation"):
+    for col in ("Strategy", "Raw Prob", "Entry k", "Edge", "Kelly Frac", "Correlation"):
         assert col in table.columns
 
     row = table.iloc[0]
     assert row["Strategy"] == "model"
     assert row["Raw Prob"] == pytest.approx(0.50)
-    assert row["Wang Edge"] == pytest.approx(0.15)
+    assert row["Entry k"] == pytest.approx(0.4)
+    assert row["Edge"] == pytest.approx(0.15)
     assert row["Kelly Frac"] == pytest.approx(0.25)
     assert row["Correlation"] == pytest.approx(0.3)
 
@@ -360,15 +361,12 @@ def test_write_and_read_open_positions_roundtrip(db):
 
 
 def test_write_open_positions_merges_analytics(db):
-    analytics = {"tok1": {"asset_type": "Crypto::BTCUSDT", "entry_wang_edge": 0.10,
-                           "current_wang_edge": 0.03, "edge_delta": -0.07}}
+    analytics = {"tok1": {"asset_type": "Crypto::BTCUSDT"}}
     sw.write_open_positions(db, [_pos(token_id="tok1")], position_analytics=analytics)
     row = sr.read_open_positions(db)[0]
 
     assert row["asset_type"] == "Crypto::BTCUSDT"
-    assert row["wang_edge_entry"] == pytest.approx(0.10)
-    assert row["wang_edge_now"] == pytest.approx(0.03)
-    assert row["wang_edge_delta"] == pytest.approx(-0.07)
+    assert not [col for col in row if "edge" in col]
 
 
 def test_write_open_positions_is_a_wholesale_replace(db):

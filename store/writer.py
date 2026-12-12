@@ -86,10 +86,7 @@ def init_db(db_path: str):
                 current_price    REAL,
                 value            REAL,
                 pnl_ratio        REAL,
-                asset_type       TEXT,
-                wang_edge_entry  REAL,
-                wang_edge_now    REAL,
-                wang_edge_delta  REAL
+                asset_type       TEXT
             )
             """
         )
@@ -183,8 +180,8 @@ def write_open_positions(db_path: str, positions: list, position_analytics: dict
     the current set of open positions instead of one aggregate row.
 
     `positions` is bridge.current_portfolio (a list of core.models.Position);
-    `position_analytics` is bridge.position_analytics (Wang edge-decay/
-    asset_type snapshots keyed by token_id, populated once per management
+    `position_analytics` is bridge.position_analytics (asset_type
+    snapshots keyed by token_id, populated once per management
     cycle by PortfolioManager) — merged here into one row per position so
     the dashboard needs only a single read per render.
     """
@@ -203,9 +200,6 @@ def write_open_positions(db_path: str, positions: list, position_analytics: dict
             float(getattr(p, "value", 0.0) or 0.0),
             float(getattr(p, "pnl_ratio", 0.0) or 0.0),
             snapshot.get("asset_type"),
-            snapshot.get("entry_wang_edge"),
-            snapshot.get("current_wang_edge"),
-            snapshot.get("edge_delta"),
         ))
     try:
         with _open_db(db_path) as conn:
@@ -213,8 +207,8 @@ def write_open_positions(db_path: str, positions: list, position_analytics: dict
             conn.executemany(
                 "INSERT INTO open_positions "
                 "(token_id, market_id, side, shares, initial_price, current_price, value, pnl_ratio, "
-                " asset_type, wang_edge_entry, wang_edge_now, wang_edge_delta) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " asset_type) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 rows,
             )
     except Exception as e:

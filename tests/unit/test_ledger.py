@@ -16,7 +16,7 @@ def _enter(ledger, token_id="tok_yes", side="YES", shares=10.0, price=0.40, **kw
     fields = dict(
         token_id=token_id, condition_id="cond1", side=side, shares=shares, price=price,
         venue="paper", strategy="crypto", asset_type="Crypto::BTCUSDT",
-        market_name="Will BTC exceed $100k?", pre_prob=0.55, post_prob=0.50, wang_edge=0.10,
+        market_name="Will BTC exceed $100k?", pre_prob=0.55, post_prob=0.50, edge=0.10,
     )
     fields.update(kw)
     return ledger.record_entry(**fields)
@@ -34,7 +34,7 @@ def test_recorded_entry_is_an_open_holding_with_its_entry_details(ledger):
     assert holding.entry_price == pytest.approx(0.40)
     assert holding.pre_prob == pytest.approx(0.55)
     assert holding.post_prob == pytest.approx(0.50)
-    assert holding.wang_edge == pytest.approx(0.10)
+    assert holding.edge == pytest.approx(0.10)
     assert holding.asset_type == "Crypto::BTCUSDT"
     assert holding.venue == "paper"
     assert holding.strategy == "crypto"
@@ -143,12 +143,12 @@ def test_trade_stats_count_entries_by_side(ledger):
 
 
 def test_signal_exits_are_won_or_lost_by_price_move(ledger):
-    """EV-CONVERGENCE / WANG-EDGE-DECAY aren't P&L-threshold exits, so the
+    """EV-CONVERGENCE / OPPORTUNITY-SWAP aren't P&L-threshold exits, so the
     win/loss comes from the realized price move on the held side."""
     _enter(ledger, token_id="n", side="NO", shares=58.14, price=0.43)
     _enter(ledger, token_id="y", condition_id="c2", side="YES", shares=10.0, price=0.50)
     ledger.record_exit(token_id="n", shares=58.14, price=0.38, reason="EV-CONVERGENCE", venue="paper")
-    ledger.record_exit(token_id="y", shares=10.0, price=0.55, reason="WANG-EDGE-DECAY", venue="paper")
+    ledger.record_exit(token_id="y", shares=10.0, price=0.55, reason="OPPORTUNITY-SWAP", venue="paper")
 
     stats = ledger.trade_stats()
 

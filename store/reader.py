@@ -101,7 +101,7 @@ def read_open_positions(db_path: str) -> list[dict]:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 "SELECT token_id, market_id, side, shares, initial_price, current_price, value, "
-                "pnl_ratio, asset_type, wang_edge_entry, wang_edge_now, wang_edge_delta "
+                "pnl_ratio, asset_type "
                 "FROM open_positions"
             ).fetchall()
             return [dict(row) for row in rows]
@@ -226,15 +226,11 @@ def _extract_payload_columns(parsed: pd.Series) -> dict:
         "Model Used":  _get("model_used"),
         "Reject Reason": _get("reason"),
         "Side":        _get("side"),
-        # Phase 7: Wang pricing / strategy-source / risk-sizing analytics —
-        # expanded into the existing payload JSON rather than new DB columns,
-        # matching how Phases 3-5 already log these fields per trade.
+        # Pricing / strategy-source / risk-sizing analytics, read from the
+        # payload JSON rather than DB columns.
         "Raw Prob":    _get("pre_prob", "raw_probability"),
-        "Entry k":     _get("wang_lambda"),  # dict key kept for continuity; see
-        # core/models.py TradeSignal.wang_lambda — now holds entry_k, not a
-        # Wang lambda, hence the relabeled column.
-        "Wang FV":     _get("wang_fair_value"),
-        "Wang Edge":   _get("wang_edge"),
+        "Entry k":     _get("entry_k"),
+        "Edge":        _get("edge"),
         "Strategy":    _get("strategy_type"),
         "Kelly Frac":  _get("kelly_fraction_used"),
         "Correlation": _get("correlation_exposure"),
@@ -243,7 +239,7 @@ def _extract_payload_columns(parsed: pd.Series) -> dict:
 
 _NUMERIC_DISPLAY_COLS = [
     "Price", "Fair Value", "EV", "Bet ($)", "Shares",
-    "Raw Prob", "Entry k", "Wang FV", "Wang Edge", "Kelly Frac", "Correlation",
+    "Raw Prob", "Entry k", "Edge", "Kelly Frac", "Correlation",
 ]
 
 
@@ -274,7 +270,7 @@ def process_logs_for_display(df: pd.DataFrame) -> pd.DataFrame:
 
     desired = [
         "Time", "Action", "Asset", "Side", "Strategy", "Market Name", "Reject Reason", "Model Used",
-        "Price", "Fair Value", "EV", "Raw Prob", "Entry k", "Wang FV", "Wang Edge",
+        "Price", "Fair Value", "EV", "Raw Prob", "Entry k", "Edge",
         "Bet ($)", "Kelly Frac", "Correlation", "Shares", "Token",
     ]
     out = out[[c for c in desired if c in out.columns]]
@@ -326,7 +322,7 @@ def get_closed_trade_deltas(db_path: str, venue: str | None = None) -> list:
 # The two ARBITRAGE-* labels are legacy: old databases still hold those rows.
 _SELL_REASON_LABELS = {
     "TAKE-PROFIT": "SELL (Take-Profit)", "STOP-LOSS": "SELL (Stop-Loss)",
-    "WANG-EDGE-DECAY": "SELL (Edge Decay)", "EV-CONVERGENCE": "SELL (EV Converged)",
+    "EV-CONVERGENCE": "SELL (EV Converged)",
     "PORTFOLIO-CULL": "SELL (Cull)", "OPPORTUNITY-SWAP": "SELL (Swap)",
     "ARBITRAGE-TRIM": "SELL (Arb Trim)", "ARBITRAGE-UNWIND": "SELL (Arb Unwind)",
 }

@@ -218,8 +218,8 @@ def test_raw_fair_value_preserved():
         signal = brain.evaluate(market, 95_000.0, entry_k=0.5)
     assert signal.pre_prob == pytest.approx(0.95)
     assert signal.post_prob != pytest.approx(0.95)
-    # wang_fair_value now equals post_prob (no separate pre-blend value).
-    assert signal.wang_fair_value == pytest.approx(signal.post_prob)
+    assert signal.entry_k == pytest.approx(0.5)
+    assert signal.edge == pytest.approx(signal.post_prob - 0.30)
 
 
 # ── evaluate: fees ────────────────────────────────────────────────────────────

@@ -13,7 +13,7 @@ How the data is joined (see trading/decision_pipeline.py and
 trading/paper_venue.py):
   - Entry: a "TRACK" hunt_history row per executed trade, payload carrying
     pre_prob (brain raw), market_price_yes (market implied prob at entry),
-    post_prob, wang_lambda (= entry_k), model_used, spot, tte_days.
+    post_prob, entry_k, model_used, spot, tte_days.
   - Resolution: an "EXPIRED" hunt_history row per resolved position, payload
     carrying side (YES/NO) and price (payout per share: 1.0 win / 0.0 loss).
   - Each EXPIRED is matched to the most recent prior TRACK with the same
@@ -112,7 +112,7 @@ def load_resolved_trades(db_path: str):
             "pre_prob": float(pre),
             "market_prob": float(mkt),
             "post_prob": float(entry.get("post_prob", np.nan)),
-            "entry_k": entry.get("wang_lambda"),
+            "entry_k": entry.get("entry_k"),
             "model_used": entry.get("model_used"),
             "spot": entry.get("spot"),
             "tte_days": entry.get("tte_days"),

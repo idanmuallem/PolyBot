@@ -50,7 +50,7 @@ _DRY_CONFIG = TradingConfig(
     # This test exercises generic pipeline plumbing (DRY-RUN/AUTO-TRADE/TRACK
     # firing, budget tracking, cooldown caching) with numbers tuned against
     # the brain's raw fair value — see test_full_pipeline_dryrun_wang_mode
-    # below for the Wang-adjusted path.
+    # below for the market-anchored path.
     pricing_mode="legacy",
 )
 
@@ -141,9 +141,9 @@ async def test_single_pipeline_loop_dry_run(tmp_path):
     track_payload = track_entries[0]["payload"]
     for key in ("post_prob", "ev", "bet_usd", "side"):
         assert key in track_payload, f"TRACK payload missing key: {key!r}"
-    # legacy mode: no Wang adjustment applied.
+    # legacy mode: the brain is trusted fully.
     assert track_payload["pricing_mode"] == "legacy"
-    assert track_payload["wang_fair_value"] is None
+    assert track_payload["entry_k"] == pytest.approx(1.0)
 
 
 _WANG_DRY_CONFIG = TradingConfig(
@@ -153,7 +153,7 @@ _WANG_DRY_CONFIG = TradingConfig(
     # unmocked brain, not a specific calibration value - the observed edge
     # here depends on entry_k (currently a documented neutral default, see
     # DEFAULT_ENTRY_K in core/trading_config.py), not a value this test
-    # should pin. Same rationale as wang_min_edge=0.0 below.
+    # should pin.
     min_ev=0.10,
     bankroll_usd=1000.0,
     daily_limit_usd=15.0,
@@ -166,21 +166,15 @@ _WANG_DRY_CONFIG = TradingConfig(
     private_key="",
     proxy_address="",
     pricing_mode="wang",
-    # wang_min_edge relaxed to 0.0: this test exercises pipeline plumbing
-    # (DRY-RUN/TRACK firing, payload keys), not the min-edge gate itself -
-    # market blending (see BaseBrain.evaluate()) shrinks edges enough that a
-    # real, unmocked brain's edge here isn't reliably above 0.05.
-    wang_min_edge=0.0,
 )
 
 
 @pytest.mark.asyncio
 async def test_full_pipeline_loop_dry_run_wang_mode(tmp_path):
-    """Same loop as test_single_pipeline_loop_dry_run, but in Wang pricing
-    mode: verifies a trade still fires end-to-end and the TRACK payload
-    carries the Wang fields (raw_probability, wang_lambda, wang_fair_value,
-    wang_edge) needed to compare Wang-adjusted decisions against the legacy
-    raw-EV path.
+    """Same loop as test_single_pipeline_loop_dry_run, but with the
+    market-anchored entry pricing: verifies a trade still fires end-to-end
+    and the TRACK payload carries the pricing fields (pre_prob, entry_k,
+    edge) needed to compare anchored decisions against the raw brain.
     """
     bridge = DataBridge()
     bridge.current_balance = 100.0
@@ -248,8 +242,8 @@ async def test_full_pipeline_loop_dry_run_wang_mode(tmp_path):
     payload = track_entries[0]["payload"]
 
     assert payload["pricing_mode"] == "wang"
-    for key in ("pre_prob", "wang_lambda", "wang_fair_value", "wang_edge"):
+    for key in ("pre_prob", "entry_k", "edge"):
         assert key in payload and payload[key] is not None, f"TRACK payload missing/None: {key!r}"
-    # The Wang adjustment should have moved post_prob away from the brain's
+    # The market anchoring should have moved post_prob away from the brain's
     # raw probability — that's the whole point of routing through evaluate().
     assert payload["post_prob"] != pytest.approx(payload["pre_prob"])

@@ -1,7 +1,7 @@
 """Where is the dry-run losing money? Read-only report from trades.db.
 
 Joins each closed position's exit row (TAKE-PROFIT / STOP-LOSS /
-WANG-EDGE-DECAY / EV-CONVERGENCE / EXPIRED, sold=True) back to its entry row
+EV-CONVERGENCE / EXPIRED, sold=True) back to its entry row
 (DRY-RUN / PAPER-TRADE / LIVE-TRADE, same token_id) and breaks realized PnL
 down by exit reason, side, entry-price bucket and asset type. Also prints the
 portfolio curve and what is still open.
@@ -16,7 +16,7 @@ import sys
 from collections import defaultdict
 
 ENTRY_LEVELS = ("LIVE-TRADE", "DRY-RUN", "PAPER-TRADE")
-EXIT_LEVELS = ("TAKE-PROFIT", "STOP-LOSS", "WANG-EDGE-DECAY", "EV-CONVERGENCE", "EXPIRED")
+EXIT_LEVELS = ("TAKE-PROFIT", "STOP-LOSS", "EV-CONVERGENCE", "EXPIRED")
 
 
 def parse(text):

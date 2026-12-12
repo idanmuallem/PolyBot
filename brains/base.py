@@ -88,8 +88,8 @@ class BaseBrain(ABC):
         """Return this brain's raw probability estimate (p_true), clamped to [0, 1].
 
         This is the brain's unadjusted opinion — the input evaluate() below
-        risk-adjusts (Wang Transform -> market blend) into a tradeable fair
-        value.
+        anchors to the market price (market_anchored_shrink) into a tradeable
+        fair value.
         """
         return max(0.0, min(1.0, self._calculate_probability(market, live_truth)))
 
@@ -155,13 +155,8 @@ class BaseBrain(ABC):
             kelly_size=kelly_size,
             is_tradable=is_tradable,
             pre_prob=pre_prob,
-            wang_fair_value=post_prob,  # no separate pre-blend value now: the
-            # market-anchored interpolation IS the fair value. Field name kept
-            # for storage/dashboard continuity; equals post_prob.
-            wang_lambda=entry_k,  # field name kept for storage/dashboard continuity;
-            # holds entry_k (trust dial, [0,1]) as of the market-anchored
-            # redesign, not a probit Wang lambda. See brains/pricing_engine.py.
-            wang_edge=post_prob - market_price,
+            entry_k=entry_k,
+            edge=post_prob - market_price,
             confidence=1.0,
             side=side,
             ev_yes=ev_yes,
