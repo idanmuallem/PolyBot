@@ -2,7 +2,7 @@
 
 ## Project
 
-PolyBot is an autonomous quantitative trading bot for Polymarket crypto markets, built and operated solo. Pricing: Black-Scholes (first-passage for touch-resolving markets) calibrated by a market-anchored blend (`ENTRY_K`); the Wang Transform survives only on the exit side (`brains/pricing_engine.py`). Goal: validate in Dry run before risking real capital. Vocabulary: @GLOSSARY.md.
+PolyBot is an autonomous quantitative trading bot for Polymarket crypto markets, built and operated solo. Pricing: Black-Scholes (first-passage for touch-resolving markets) calibrated by a market-anchored blend (`ENTRY_K`, `market_anchored_shrink` in `brains/pricing_engine.py`). Goal: validate in Dry run before risking real capital. Vocabulary: @GLOSSARY.md.
 
 ## Current state (update often)
 
@@ -13,7 +13,7 @@ PolyBot is an autonomous quantitative trading bot for Polymarket crypto markets,
 
 ## Architecture map
 
-Flow: `CryptoHunter` (`hunters/`) -> Brain (`brains/`: `crypto.py` raw p, `base.py` entry calibration) -> `TradeExecutor` (`trading/executor.py`) -> `PortfolioManager` (`trading/risk_manager.py`: take-profit, stop-loss, Wang-edge decay).
+Flow: `CryptoHunter` (`hunters/`) -> Brain (`brains/`: `crypto.py` raw p, `base.py` entry calibration) -> `TradeExecutor` (`trading/executor.py`) -> `PortfolioManager` (`trading/risk_manager.py`: take-profit, stop-loss, opportunity swap).
 
 - `run_engine.py`: headless engine process. `ui/dashboard.py`: Streamlit process. They share state only through `trades.db` in WAL mode (`store/writer.py`, `store/reader.py`). No IPC. `config/Docker/entrypoint.sh` starts both; a crashed engine stays dead until the container restarts, by design.
 - `trading/decision_pipeline.py`: `SequentialTradingPipeline` (hunt, evaluate, risk-check, execute). It builds `Account` (cash, drawdown breaker, daily budget) and shares one `Gate` (`trading/gate.py`) with the portfolio manager.
