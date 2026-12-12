@@ -36,7 +36,7 @@ class TradeSignal:
     # Pricing diagnostics (see BaseBrain.evaluate() in brains/base.py) -
     # populated even when is_tradable is False, so callers can log why.
     pre_prob: float = 0.0            # the brain's unadjusted model output
-    wang_fair_value: float = 0.0     # after entry-side logit_shrink only, before market blending
+    wang_fair_value: float = 0.0     # entry-side value; no separate pre-blend value (equals post_prob)
     wang_lambda: float = 0.0         # field name kept for storage/dashboard continuity;
     # holds entry_k (logit-shrink strength, [0,1]) as of the entry-side
     # redesign, not a probit Wang lambda. See brains/pricing_engine.py.
