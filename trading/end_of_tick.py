@@ -9,7 +9,7 @@ return, including while drawdown-paused.
 from typing import Callable
 
 from trading.venue import SHARE_TOLERANCE, PositionsUnavailable
-from ui import data_manager
+from store import writer as store_writer
 
 
 class EndOfTick:
@@ -33,8 +33,8 @@ class EndOfTick:
 
     def _publish_status(self, account) -> None:
         """Flush this tick's live state to the DB for the dashboard process
-        (ui/data_manager.py's engine_status/open_positions tables)."""
-        data_manager.write_engine_status(
+        (ui/store_writer.py's engine_status/open_positions tables)."""
+        store_writer.write_engine_status(
             db_path=self.db_path,
             balance=account.cash,
             starting_balance=float(self.bridge.starting_balance),
@@ -43,7 +43,7 @@ class EndOfTick:
             watch_only=account.watch_only,
             venue=self._active_venue().name,
         )
-        data_manager.write_open_positions(
+        store_writer.write_open_positions(
             db_path=self.db_path,
             positions=list(getattr(self.bridge, "current_portfolio", None) or []),
             position_analytics=dict(getattr(self.bridge, "position_analytics", None) or {}),

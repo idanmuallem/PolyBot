@@ -16,7 +16,7 @@ PolyBot is an autonomous quantitative trading bot for Polymarket crypto markets,
 
 Flow: `CryptoHunter` (`hunters/`) -> [Arbitrage Hunter = `trading/strategies/event_sum.py`, disabled] -> Brain (`brains/`: `crypto.py` raw p, `base.py` entry calibration) -> `TradeExecutor` (`trading/executor.py`) -> `PortfolioManager` (`trading/risk_manager.py`: take-profit, stop-loss, Wang-edge decay).
 
-- `run_engine.py`: headless engine process. `ui/dashboard.py`: Streamlit process. They share state only through `trades.db` in WAL mode (`ui/data_manager.py`). No IPC. `config/Docker/entrypoint.sh` starts both; a crashed engine stays dead until the container restarts, by design.
+- `run_engine.py`: headless engine process. `ui/dashboard.py`: Streamlit process. They share state only through `trades.db` in WAL mode (`store/writer.py`, `store/reader.py`). No IPC. `config/Docker/entrypoint.sh` starts both; a crashed engine stays dead until the container restarts, by design.
 - `trading/decision_pipeline.py`: `SequentialTradingPipeline` (hunt, evaluate, risk-check, execute). It builds `Account` (cash, drawdown breaker, daily budget) and shares one `Gate` (`trading/gate.py`) with the portfolio manager.
 - `trading/venue.py` defines the `Venue` protocol; `paper_venue.py` (Dry run), `clob_venue.py` (Live run), `fake_venue.py` (tests). `trading/ledger.py` records trades and positions.
 - `core/wallet_context.py`: `WalletContext` bundles one wallet's config, `DataBridge`, `db_path` and runtime components. `core/wallet_manager.py:build_wallet_runtime()` wires them. Components take dependencies through `__init__`; add no module-level globals or singletons.

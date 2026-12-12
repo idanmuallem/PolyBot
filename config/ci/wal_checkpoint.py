@@ -1,7 +1,7 @@
 """Force a WAL checkpoint before this container is stopped/removed during
 redeploy.
 
-trades.db runs in WAL mode (see ui/data_manager.py's init_db()) and is
+trades.db runs in WAL mode (see store/writer.py's init_db()) and is
 bind-mounted into the container as a single file, not a directory (see
 .github/workflows/deploy.yml's `docker run -v /home/ec2-user/trades.db:
 /app/trades.db`). That means the *-wal sidecar holding not-yet-

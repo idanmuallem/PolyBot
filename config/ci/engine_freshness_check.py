@@ -4,7 +4,7 @@ Run via `docker exec polybot python3 config/ci/engine_freshness_check.py`.
 A container can show "Up" in `docker ps` while the engine loop inside it
 has actually crashed or hung — that gap is exactly how a past outage went
 undetected for days. engine_status.updated_at is written once per loop
-tick by the engine process (see ui/data_manager.py's write_engine_status(),
+tick by the engine process (see store/writer.py's write_engine_status(),
 called from trading/decision_pipeline.py); a stale timestamp means the
 container is alive but the engine isn't.
 
@@ -16,7 +16,7 @@ the host, and the container.
 import sys
 from datetime import datetime
 
-from ui.data_manager import read_engine_status
+from store.reader import read_engine_status
 
 DB_PATH = "/app/trades.db"
 STALE_AFTER_SECONDS = 150  # "a couple of minutes" — loop_delay_seconds defaults to 2s

@@ -12,7 +12,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 from freezegun import freeze_time
 
-import ui.data_manager as dm
+import store.writer as sw
+import store.reader as sr
 from core.bridge import DataBridge
 from core.models import MarketData, Position
 from core.trading_config import TradingConfig
@@ -29,7 +30,7 @@ from trading.risk_manager import PortfolioManager
 def _make_pipeline(db_path, balance=100.0, venue=None):
     from trading.decision_pipeline import SequentialTradingPipeline
 
-    dm.init_db(db_path)
+    sw.init_db(db_path)
     bridge = DataBridge()
     bridge.current_balance = balance
     config = TradingConfig(
@@ -42,7 +43,7 @@ def _make_pipeline(db_path, balance=100.0, venue=None):
     ctx.ledger = Ledger(db_path)
 
     def log_func(level, asset_type, token_id, payload):
-        dm.log_event(bridge, level, asset_type, token_id, payload, db_path=db_path)
+        sw.log_event(bridge, level, asset_type, token_id, payload, db_path=db_path)
 
     with patch("trading.executor.TradeExecutor.get_open_positions", return_value=[]), \
          patch("trading.executor.TradeExecutor.get_balance", return_value=balance):
@@ -92,12 +93,12 @@ def test_one_model_fill_counts_once_despite_auto_trade_track_and_dry_run_rows(tm
 
     _enter(pipeline, price=0.40, prob=0.70)
 
-    levels = dm.get_level_counts(db)
+    levels = sr.get_level_counts(db)
     assert levels.get("AUTO-TRADE") == 1
     assert levels.get("DRY-RUN") == 1
     assert levels.get("TRACK") == 1
-    assert dm.get_trade_stats(db)["total_trades"] == 1
-    assert len(dm.fetch_transactions(db)) == 1
+    assert sr.get_trade_stats(db)["total_trades"] == 1
+    assert len(sr.fetch_transactions(db)) == 1
 
 
 @freeze_time("2026-06-02T00:00:00+00:00")
@@ -158,7 +159,7 @@ def _held(token_id="tok1", side="YES", shares=10.0, initial=0.40, current=0.80):
 
 def _portfolio(tmp_path, positions, dry_run=True):
     db = str(tmp_path / "trades.db")
-    dm.init_db(db)
+    sw.init_db(db)
     ledger = Ledger(db)
     config = TradingConfig(trading_mode="dry_run", take_profit_pct=0.5, stop_loss_pct=-0.5)
     executor = MagicMock()
