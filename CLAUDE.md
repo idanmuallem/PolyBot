@@ -30,7 +30,7 @@ Python 3.12 (CI and Docker); local venv is `.venv`. Install with `pip install -r
 - Engine: `python run_engine.py`
 - Dashboard: `streamlit run ui/dashboard.py`
 - Full suite: `pytest` (`pytest.ini` sets `testpaths = tests`, asyncio auto)
-- One test: `pytest tests/unit/test_kelly.py::test_name`
+- One test: `pytest tests/unit/test_account_budget.py::test_reserve_approves_the_stake`
 - Lint: `ruff check .` (`ruff.toml`; lint only, no formatter)
 - Layout: `tests/unit`, `tests/integration`, `tests/e2e`; harnesses in `tests/tick_harness.py` and `tests/venue_harness.py`.
 - Deploy (`.github/workflows/deploy.yml` on `main`): `test` (ruff, then pytest) runs on every push and PR. A push to `main` that touches runtime files (not only `docs/`, `scripts/`, `tests/`, `*.md`) runs `build` (OIDC role, ECR image tagged with the commit SHA), `deploy-staging`, `verify-staging` (meta-harness), `approve-production` (the `production` environment: my approval plus a 24-hour wait), `deploy-production`, then the Production `meta-harness`. `notify-failure` emails on any failed job.
