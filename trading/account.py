@@ -104,22 +104,20 @@ class Account:
 
     # -- budget ---------------------------------------------------------------
 
-    def reserve(self, strategy: str, usd: float, trades: int = 1) -> "Approved | Refused":
-        """May *strategy* spend *usd* on *trades* trades now (a basket
-        is one trade per leg)?
+    def reserve(self, strategy: str, usd: float) -> "Approved | Refused":
+        """May *strategy* spend *usd* on one trade now?
 
-        Refused if the trades don't all fit in today's per-strategy or
+        Refused if the trade doesn't fit in today's per-strategy or
         account-wide trade count, or nothing is left of today's budget.
         Otherwise Approved with the amount allowed: *usd* capped at
-        max_bet_size_usd per trade and at what is left of the strategy's
-        and the account's daily budget. Reserving holds nothing:
-        record_fill() is what spends.
+        max_bet_size_usd and at what is left of the strategy's and the
+        account's daily budget. Reserving holds nothing: record_fill() is
+        what spends.
         """
-        trades = int(trades)
         strategy_trades = self._trades.get(strategy, 0)
-        if strategy_trades + trades > self._strategy_max_trades(strategy):
+        if strategy_trades + 1 > self._strategy_max_trades(strategy):
             return Refused("daily_trade_limit_would_be_exceeded", {
-                "strategy": strategy, "trades": trades,
+                "strategy": strategy, "trades": 1,
                 "strategy_trades_today": strategy_trades,
                 "strategy_max_daily_trades": self._strategy_max_trades(strategy),
             })
@@ -128,14 +126,14 @@ class Account:
         # about, so the account-wide count is a ceiling of its own.
         trades_today = sum(self._trades.values())
         global_max = int(self._config.max_daily_trades)
-        if trades_today + trades > global_max:
+        if trades_today + 1 > global_max:
             return Refused("global_daily_trade_limit_would_be_exceeded", {
-                "strategy": strategy, "trades": trades,
+                "strategy": strategy, "trades": 1,
                 "trades_today": trades_today, "global_max_daily_trades": global_max,
             })
 
         remaining = self._remaining_budget(strategy)
-        approved = min(float(usd), float(self._config.max_bet_size_usd) * trades, remaining)
+        approved = min(float(usd), float(self._config.max_bet_size_usd), remaining)
         if approved <= 0:
             return Refused("daily_limit_reached", self._budget_detail(strategy))
         return Approved(usd=approved)

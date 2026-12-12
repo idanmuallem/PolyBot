@@ -323,6 +323,7 @@ def get_closed_trade_deltas(db_path: str, venue: str | None = None) -> list:
     return Ledger(db_path).closed_trade_deltas(venue=venue)
 
 
+# The two ARBITRAGE-* labels are legacy: old databases still hold those rows.
 _SELL_REASON_LABELS = {
     "TAKE-PROFIT": "SELL (Take-Profit)", "STOP-LOSS": "SELL (Stop-Loss)",
     "WANG-EDGE-DECAY": "SELL (Edge Decay)", "EV-CONVERGENCE": "SELL (EV Converged)",

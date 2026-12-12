@@ -26,14 +26,13 @@ How the log maps onto Ledger rows:
                paper, LIVE-TRADE -> live), which has the bought token
                (the NO token on a NO trade), price and shares. AUTO-TRADE
                is the pre-fill intent and is never an entry on its own.
-  arbitrage    STRATEGY-LEG rows with executed fills (per-leg token, price,
-               shares, side, group_id). ARBITRAGE-FILL only sets the
-               basket's venue: live for "all_legs_filled", else paper.
+  arbitrage    The retired strategy's STRATEGY-LEG and ARBITRAGE-FILL rows
+               are not replayed.
   sale         The executor sell row (DRY-RUN-SELL / PAPER-SELL -> paper,
                SELL -> live). The exit row that follows it for the same
                token (TAKE-PROFIT, STOP-LOSS, ...) gives the reason, and its
                sold=False marks a failed sell, which is skipped. With no
-               exit row it was an arbitrage unwind or a portfolio cull.
+               exit row it was a portfolio cull.
   resolution   EXPIRED: sold=True is a paid-out (paper) resolution at
                "price"; sold=False is live's unconfirmed expiry.
 A sale or resolution of a token whose replayed position is already closed
@@ -58,7 +57,6 @@ MIGRATION = "hunt_history_backfill_v1"
 _BUY_VENUE = {"DRY-RUN": "paper", "PAPER-TRADE": "paper", "LIVE-TRADE": "live"}
 _SELL_VENUE = {"DRY-RUN-SELL": "paper", "PAPER-SELL": "paper", "SELL": "live"}
 _EXIT_REASONS = {"TAKE-PROFIT", "STOP-LOSS", "WANG-EDGE-DECAY", "EV-CONVERGENCE", "OPPORTUNITY-SWAP"}
-_LIVE_ARBITRAGE_FILLS = {"all_legs_filled"}
 
 
 def backfill_hunt_history(db_path: str, log_tz: Optional[tzinfo] = None) -> int:
@@ -137,8 +135,6 @@ class _Replay:
             self.by_token.setdefault(row.token, []).append(i)
         self.pending_buy: Optional[_Row] = None
         self.auto_shares: dict[str, float] = {}
-        self.mode = "paper"  # venue of the latest executor row seen
-        self.group_venue: dict[str, str] = {}
         self.ever_opened: set[str] = set()
         self.recorded = 0
 
@@ -150,20 +146,11 @@ class _Replay:
                 if shares:
                     self.auto_shares[row.token] = shares
             elif level in _BUY_VENUE:
-                self.mode = _BUY_VENUE[level]
                 if row.payload.get("success") is not False:
                     self.pending_buy = row
             elif level == "TRACK":
                 self._model_entry(row)
-            elif level == "ARBITRAGE-FILL":
-                venue = "live" if row.payload.get("reason") in _LIVE_ARBITRAGE_FILLS else "paper"
-                self.mode = venue
-                if row.payload.get("group_id"):
-                    self.group_venue[str(row.payload["group_id"])] = venue
-            elif level == "STRATEGY-LEG":
-                self._arbitrage_entry(row)
             elif level in _SELL_VENUE:
-                self.mode = _SELL_VENUE[level]
                 self._sale(i, row)
             elif level == "EXPIRED":
                 self._resolution(row)
@@ -197,22 +184,6 @@ class _Replay:
         self.ever_opened.add(fill.token)
         self.recorded += 1
 
-    def _arbitrage_entry(self, row: _Row) -> None:
-        p = row.payload
-        shares = _num(p.get("shares"))
-        price = _num(p.get("price"))
-        if not p.get("executed") or not shares or shares <= 0 or not price or price <= 0:
-            return
-        group_id = str(p["group_id"]) if p.get("group_id") else None
-        self.ledger.record_entry(
-            token_id=row.token, condition_id=None, side=_side(p.get("side")), shares=shares,
-            price=price, venue=self.group_venue.get(group_id, self.mode), strategy="arbitrage",
-            asset_type=row.asset_type, market_name=p.get("market_name"), group_id=group_id,
-            at=row.ts,
-        )
-        self.ever_opened.add(row.token)
-        self.recorded += 1
-
     def _exit_row(self, i: int) -> Optional[_Row]:
         """The exit-path row logged right after the executor sell row i for
         the same token, if any."""
@@ -239,8 +210,6 @@ class _Replay:
             return
         if exit_row is not None:
             reason = exit_row.level
-        elif holding is not None and holding.strategy == "arbitrage":
-            reason = "ARBITRAGE-UNWIND"
         else:
             reason = "PORTFOLIO-CULL"
         entry_price = _num(exit_row.payload.get("initial_price")) if exit_row is not None else None

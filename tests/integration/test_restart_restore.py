@@ -28,7 +28,7 @@ def test_state_after_restart_matches_state_before(tmp_path):
                         venue="paper", strategy="crypto", pre_prob=0.3, post_prob=0.35,
                         wang_edge=0.08, at=f"{today} 09:00:00")
     ledger.record_entry(token_id="legA", condition_id="c2", side="YES", shares=10.0, price=0.30,
-                        venue="paper", strategy="arbitrage", group_id="g1",
+                        venue="paper", strategy="arbitrage",
                         at=f"{today} 10:00:00")
     sw.write_engine_status(db, balance=987.0, starting_balance=1000.0, position_value=13.0,
                            unrealized_pnl=0.0, watch_only=False)

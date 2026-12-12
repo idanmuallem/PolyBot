@@ -95,7 +95,7 @@ class TestRestartPersistence:
         assert [p.token_id for p in restarted.open_positions()] == ["btc-no"]
         assert restarted.sell("btc-no", 50.0).shares == pytest.approx(50.0)
 
-    def test_arbitrage_tag_survives_restart(self, tmp_path):
+    def test_limit_order_position_resolves_after_restart(self, tmp_path):
         venue, stub = make_paper_venue(tmp_path, 1000.0)
         stub.list_market(BTC, yes_price=0.40)
         order = venue.place_limit_buy(BTC, "YES", 20.0, limit_price=0.40)
@@ -104,8 +104,17 @@ class TestRestartPersistence:
 
         restarted = _restart(tmp_path, stub)
 
-        assert restarted.resolve_closed_markets(resolve_arbitrage=False) == 0
-        assert restarted.resolve_closed_markets(resolve_arbitrage=True) == 1
+        assert restarted.resolve_closed_markets() == 1
+
+    def test_token_map_with_the_retired_arbitrage_tokens_key_still_loads(self, tmp_path):
+        venue, stub = make_paper_venue(tmp_path, 1000.0)
+        stub.list_market(BTC, yes_price=0.40)
+        venue.buy(BTC, "YES", 20.0)
+        path = tmp_path / "token_map.json"
+        saved = json.loads(path.read_text())
+        path.write_text(json.dumps({**saved, "arbitrage_tokens": ["btc-yes"]}))
+
+        assert _restart(tmp_path, stub).sell("btc-yes", 50.0).shares == pytest.approx(50.0)
 
     def test_legacy_token_map_format_still_loads(self, tmp_path):
         venue, stub = make_paper_venue(tmp_path, 1000.0)

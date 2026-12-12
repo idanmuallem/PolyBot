@@ -426,7 +426,7 @@ def _record_trading_mode() -> None:
     bridge.live_trading = selected
 
 
-st.title("🛰️ PolyBot: Quantitative Arbitrage Terminal")
+st.title("🛰️ PolyBot: Quantitative Trading Terminal")
 st.caption("Minimal live terminal for scan, exposure, and balance decisions")
 
 with st.sidebar:

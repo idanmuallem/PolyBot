@@ -238,25 +238,6 @@ def test_resolution_leaves_open_markets_alone(venue_and_exchange):
     assert _position(venue, "btc-yes") is not None
 
 
-def test_resolution_can_skip_arbitrage_positions(venue_and_exchange):
-    """ENABLE_ARBITRAGE kill switch: resolve_arbitrage=False must leave
-    positions opened through limit orders (arbitrage legs) untouched."""
-    venue, exchange = venue_and_exchange
-    exchange.list_market(BTC, yes_price=0.40)
-    exchange.list_market(ETH, yes_price=0.50)
-    venue.buy(BTC, "YES", 20.0)
-    order = venue.place_limit_buy(ETH, "YES", 10.0, limit_price=0.50)
-    venue.poll_limit_orders([order])
-    exchange.close_market(BTC, "YES")
-    exchange.close_market(ETH, "YES")
-
-    assert venue.resolve_closed_markets(resolve_arbitrage=False) == 1
-    assert _position(venue, "eth-yes") is not None
-
-    assert venue.resolve_closed_markets(resolve_arbitrage=True) == 1
-    assert venue.open_positions() == []
-
-
 def test_resolution_reports_each_settled_position_to_on_resolved(venue_and_exchange):
     """on_resolved is how the engine records a resolution in the Ledger."""
     venue, exchange = venue_and_exchange

@@ -9,12 +9,11 @@ PolyBot is an autonomous quantitative trading bot for Polymarket crypto markets,
 - Trading mode is the single env var `TRADING_MODE=dry_run|live_run` (`core/trading_config.py`). Keep it one enum; boolean flag pairs stay out.
 - The EC2 dry-run is STOPPED (AWS budget). The bot and its deploy pipeline stay off until I say otherwise. Never trigger deploys, touch AWS resources, or modify the EC2 `.env`. On `main` the pipeline never starts a stopped instance (`config/ci/check_ec2_running.sh`): a runtime push skips Staging and everything after it.
 - Staging exists on `main` (not on older branches): a second container on the same instance, always Dry run, no wallet key, history wiped every deploy (`DEPLOYMENT_ENV=staging`, `config/ci/deploy_staging.sh`).
-- Arbitrage is disabled in the deployed env via `ENABLE_ARBITRAGE=false`. The code default is `True` (`core/trading_config.py`), so a missing env var enables it. Keep it off.
 - Only the crypto strategy is active (`PolymarketScannerHunter` defaults to `[CryptoHunter()]`). `EconomyHunter`/`EconomyBrain` (FRED) stay as a minimal, never-instantiated example of adding a topic: a `BasePolymarketHunter` subclass, a `BaseBrain` subclass, one branch in `get_brain_for_asset_type()`.
 
 ## Architecture map
 
-Flow: `CryptoHunter` (`hunters/`) -> [Arbitrage Hunter = `trading/strategies/event_sum.py`, disabled] -> Brain (`brains/`: `crypto.py` raw p, `base.py` entry calibration) -> `TradeExecutor` (`trading/executor.py`) -> `PortfolioManager` (`trading/risk_manager.py`: take-profit, stop-loss, Wang-edge decay).
+Flow: `CryptoHunter` (`hunters/`) -> Brain (`brains/`: `crypto.py` raw p, `base.py` entry calibration) -> `TradeExecutor` (`trading/executor.py`) -> `PortfolioManager` (`trading/risk_manager.py`: take-profit, stop-loss, Wang-edge decay).
 
 - `run_engine.py`: headless engine process. `ui/dashboard.py`: Streamlit process. They share state only through `trades.db` in WAL mode (`store/writer.py`, `store/reader.py`). No IPC. `config/Docker/entrypoint.sh` starts both; a crashed engine stays dead until the container restarts, by design.
 - `trading/decision_pipeline.py`: `SequentialTradingPipeline` (hunt, evaluate, risk-check, execute). It builds `Account` (cash, drawdown breaker, daily budget) and shares one `Gate` (`trading/gate.py`) with the portfolio manager.

@@ -315,7 +315,7 @@ def test_open_positions_with_an_unreadable_body_is_unavailable(payload):
         venue.open_positions()
 
 
-# -- limit orders (arbitrage) -------------------------------------------------
+# -- limit orders -------------------------------------------------
 
 def test_place_limit_buy_posts_floor_shares_at_the_limit_price():
     client = StubClobClient(order_response={"orderID": "L1"})

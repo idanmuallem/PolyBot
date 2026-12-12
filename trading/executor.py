@@ -73,8 +73,6 @@ class TradeExecutor:
         """Settle the active Venue's entries whose order rests on the book
         (Ledger holdings with an order id: a live buy is a GTC limit order,
         accepted but not known to be filled) once the grace period is over.
-        An arbitrage leg left unsettled gets no grace period: its order was
-        never meant to keep resting.
 
         The order is cancelled first, then polled for what filled:
           nothing -> closed as unfilled (RECONCILE-UNFILLED, no P&L)
@@ -93,10 +91,9 @@ class TradeExecutor:
         for h in self.ledger.open_positions(venue=venue.name):
             if not h.order_id:
                 continue
-            if h.strategy != "arbitrage":
-                opened = parse_utc(h.opened_at)
-                if opened is None or now - opened < self._UNFILLED_GRACE:
-                    continue
+            opened = parse_utc(h.opened_at)
+            if opened is None or now - opened < self._UNFILLED_GRACE:
+                continue
             try:
                 outcome = self._settle_resting_entry(venue, h, log_func, now)
             except Exception as exc:
@@ -109,7 +106,7 @@ class TradeExecutor:
 
     def _settle_resting_entry(self, venue, h, log_func, now: datetime) -> Optional[str]:
         order = LimitOrder(id=h.order_id, token_id=h.token_id)
-        reason = "unsettled_arbitrage_leg" if h.strategy == "arbitrage" else "resting_entry_timeout"
+        reason = "resting_entry_timeout"
         cancel_rows = lambda level, asset_type, token_id, payload: log_func(  # noqa: E731
             level, asset_type, token_id, {"reason": reason, **payload},
         )

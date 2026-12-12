@@ -36,11 +36,6 @@ class PortfolioManager:
         self.stop_loss_pct = float(config.stop_loss_pct)
         self.min_hold_ev = float(config.min_hold_ev)
 
-        # Arbitrage is gone (nothing creates arbitrage trades any more), so
-        # manage_portfolio() skips any leftover arbitrage-tagged position.
-        # Fixed False until this handling is removed in a follow-up ticket.
-        self.enable_arbitrage = False
-
         # Wang edge decay exit (see _check_wang_edge_decay): an additional,
         # earlier exit signal alongside take-profit/stop-loss, not a
         # replacement for them.
@@ -122,9 +117,9 @@ class PortfolioManager:
         correlation exposure, since Position itself doesn't carry it."""
         return self._entry_field(position, "asset_type") or None
 
-    def _is_arbitrage_position(self, position) -> bool:
-        """True if the Ledger tags this position as an arbitrage leg. Used
-        only by manage_portfolio()'s ENABLE_ARBITRAGE gate below."""
+    def _is_legacy_arbitrage_position(self, position) -> bool:
+        """True if the Ledger tags this position with the retired
+        "arbitrage" strategy (old databases only)."""
         return self._entry_field(position, "strategy") == "arbitrage"
 
     def _resolve_position_entry_wang_edge(self, position):
@@ -513,9 +508,6 @@ class PortfolioManager:
         which sqlite3 refuses, failing every resolution (28c7637). The
         blocking network calls this makes are accepted the same way other
         blocking calls are in this sequential loop.
-
-        resolve_arbitrage=self.enable_arbitrage (fixed False): leftover
-        arbitrage positions are not resolved here.
         """
         now = time.time()
         if now - self._last_resolve_check_at < 900.0:
@@ -524,7 +516,6 @@ class PortfolioManager:
         for venue in self._venues().values():
             try:
                 venue.resolve_closed_markets(
-                    resolve_arbitrage=self.enable_arbitrage,
                     log_func=log_func,
                     on_resolved=lambda resolved, name=venue.name: self._record_resolution(resolved, name),
                 )
@@ -555,9 +546,8 @@ class PortfolioManager:
                     "sold": sold > 0,
                 })
                 # Nothing sold isn't a failed attempt: the venue took the order,
-                # so the market is still there. Arbitrage sell-backs don't go
-                # through the Gate.
-                if sold > 0 and not order.reason.startswith("ARBITRAGE-"):
+                # so the market is still there.
+                if sold > 0:
                     self.gate.record_exit_attempt({"token_id": order.token_id}, sold=True, reason=order.reason)
 
     def _record_resolution(self, resolved: dict, venue: str) -> None:
@@ -582,9 +572,9 @@ class PortfolioManager:
         self.refresh_positions()
 
         for position in list(self.bridge.current_portfolio):
-            # Arbitrage is gone: a leftover arbitrage leg gets no handling,
+            # A retired-strategy leg from an old database gets no handling,
             # not even an exit. Crypto positions are unaffected.
-            if not self.enable_arbitrage and self._is_arbitrage_position(position):
+            if self._is_legacy_arbitrage_position(position):
                 continue
 
             pnl_ratio = float(self._position_field(position, "pnl_ratio", 0.0) or 0.0)

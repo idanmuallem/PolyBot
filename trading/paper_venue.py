@@ -30,7 +30,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from core.fees import FeeSchedule, fee_schedule_or_assumed
 from core.models import Position
 from trading.venue import (
-    FillReasons, LimitOrder, MarketRef, PositionsUnavailable, Resolution, SellFill, log_paper_buy,
+    LimitOrder, MarketRef, PositionsUnavailable, Resolution, SellFill, log_paper_buy,
     log_paper_sell, log_placement_failed, most_fee_on_buy, normalize_side, report_resolution,
 )
 
@@ -58,7 +58,6 @@ class PaperVenue:
     """
 
     name = "paper"
-    fill_reasons = FillReasons()
     settles_resolutions = True
     snapshots_equity = True
     fills_and_kills = True
@@ -86,10 +85,6 @@ class PaperVenue:
             logger.info(f"[PAPER] Initialized paper account with ${float(starting_balance):.2f}")
 
         self._token_map: Dict[str, Tuple[str, str]] = {}  # token_id -> (slug, outcome)
-        # token_ids opened through place_limit_buy() -- arbitrage's sole paper
-        # entry path. Lets resolve_closed_markets() skip arbitrage legs while
-        # ENABLE_ARBITRAGE is off without knowing about strategy tagging.
-        self._arbitrage_tokens: set = set()
         # token_id -> the schedule it was bought under, persisted with the
         # token map: a sale names only the token.
         self._fee_schedules: Dict[str, FeeSchedule] = {}
@@ -242,9 +237,9 @@ class PaperVenue:
         )
         return SellFill(float(result.trade.shares), float(result.trade.avg_price))
 
-    # Limit orders: arbitrage legs use these instead of buy(). buy() walks
-    # the book at whatever price fills the full amount; a limit order caps
-    # the price paid, at the cost of possibly not filling at all.
+    # Limit orders. buy() walks the book at whatever price fills the full
+    # amount; a limit order caps the price paid, at the cost of possibly not
+    # filling at all.
 
     def place_limit_buy(
         self, market: MarketRef, side: str, usd: float, limit_price: float,
@@ -275,7 +270,6 @@ class PaperVenue:
 
         # Recorded even if the order never fills: an unused mapping costs
         # nothing; only positions that exist are ever looked up through it.
-        self._arbitrage_tokens.add(token)
         self._remember_token(token, slug_or_id, outcome, schedule)
         logger.info(
             f"[PAPER] LIMIT BUY {outcome.upper()} ${float(usd):.2f} @ "
@@ -327,14 +321,11 @@ class PaperVenue:
 
     def resolve_closed_markets(
         self,
-        resolve_arbitrage: bool = True,
         log_func: Optional[Callable] = None,
         on_resolved: Optional[Callable[[dict], Any]] = None,
     ) -> int:
         """Settle paper positions in closed markets. Returns count resolved.
 
-        resolve_arbitrage=False is the ENABLE_ARBITRAGE kill switch: markets
-        whose position came from place_limit_buy() are skipped entirely.
         Each settled position goes to log_func/on_resolved via
         report_resolution() (trading/venue.py).
         """
@@ -345,10 +336,7 @@ class PaperVenue:
                 (p.market_condition_id, p.outcome): float(p.shares)
                 for p in self.engine.db.get_open_positions()
             }
-            if resolve_arbitrage:
-                results = self.engine.resolve_all()
-            else:
-                results = self._resolve_non_arbitrage_closed_markets()
+            results = self.engine.resolve_all()
         except Exception as exc:
             logger.warning(f"[PAPER] resolve_all failed: {exc}")
             return 0
@@ -449,31 +437,6 @@ class PaperVenue:
             realized_pnl=float(position.realized_pnl or 0.0),
         )
 
-    def _resolve_non_arbitrage_closed_markets(self) -> list:
-        """Engine.resolve_all()'s closed-market loop, minus any market whose
-        position is tagged arbitrage. Reaches into engine.db/engine.api:
-        there's no narrower public Engine method for this."""
-        arbitrage_slugs = {
-            self._token_map[tok][0]
-            for tok in self._arbitrage_tokens
-            if tok in self._token_map
-        }
-
-        seen_markets = set()
-        results = []
-        for pos in self.engine.db.get_open_positions():
-            if pos.market_condition_id in seen_markets:
-                continue
-            if pos.market_slug in arbitrage_slugs or pos.market_condition_id in arbitrage_slugs:
-                continue
-            try:
-                market = self.engine.api.get_market(pos.market_slug)
-                if market.closed:
-                    seen_markets.add(pos.market_condition_id)
-                    results.extend(self.engine.resolve_market(pos.market_slug))
-            except Exception:
-                continue  # transient -- retry on next call, same as resolve_all()
-        return results
 
     def _load_token_map(self) -> None:
         if not self._token_map_path.exists():
@@ -483,26 +446,22 @@ class PaperVenue:
                 raw = json.load(f)
             if isinstance(raw, dict) and "tokens" in raw:
                 self._token_map = {k: tuple(v) for k, v in raw.get("tokens", {}).items()}
-                self._arbitrage_tokens = set(raw.get("arbitrage_tokens", []))
                 self._fee_schedules = {
                     k: FeeSchedule(*v) for k, v in raw.get("fee_schedules", {}).items()
                 }
             else:
-                # Legacy format (before arbitrage tagging): flat token -> [slug, outcome].
+                # Legacy format: flat token -> [slug, outcome].
                 self._token_map = {k: tuple(v) for k, v in raw.items()}
-                self._arbitrage_tokens = set()
             logger.info(f"[PAPER] Loaded {len(self._token_map)} token mappings from disk")
         except Exception as exc:
             logger.warning(f"[PAPER] Failed to load token map: {exc}")
             self._token_map = {}
-            self._arbitrage_tokens = set()
 
     def _save_token_map(self) -> None:
         try:
             with open(self._token_map_path, "w") as f:
                 json.dump({
                     "tokens": self._token_map,
-                    "arbitrage_tokens": sorted(self._arbitrage_tokens),
                     "fee_schedules": {
                         k: [s.rate, s.exponent] for k, s in self._fee_schedules.items()
                     },

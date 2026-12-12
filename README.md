@@ -1,5 +1,5 @@
 
-# PolyBot — Quantitative Arbitrage Terminal for Polymarket
+# PolyBot — Quantitative Trading Terminal for Polymarket
 
 [![Deploy](https://github.com/idanmuallem/PolyBot/actions/workflows/deploy.yml/badge.svg)](https://github.com/idanmuallem/PolyBot/actions/workflows/deploy.yml)
 ![Python](https://img.shields.io/badge/python-3.11%2B-2a78d6?logo=python&logoColor=white)
@@ -19,7 +19,6 @@ A fully automated trading bot that hunts [Polymarket](https://polymarket.com) pr
 - [Architecture](#architecture)
 - [Project Structure](#project-structure)
 - [How It Works](#how-it-works)
-- [Arbitrage Strategy — Isolation Status](#arbitrage-strategy--isolation-status-and-gated-entry-points)
 - [Getting Started](#getting-started)
 - [Configuration](#configuration)
 - [Running the Dashboard](#running-the-dashboard)
@@ -95,26 +94,20 @@ flowchart TD
         H["Hunters<br/>discover"] --> B["Brains<br/>p_true"] --> PE["PricingEngine<br/>Wang edge"] --> R["Risk / Budget<br/>size, drawdown,<br/>correlation, P&amp;L"]
     end
 
-    STRAT["Strategies<br/>trading/strategies/<br/>model-free arbitrage<br/>(e.g. EventSumStrategy)"]
-
     WC --> PIPE
-    WC --> STRAT
 
     PIPE --> EXEC["TradeExecutor"]
-    STRAT --> EXEC
     EXEC --> DB[("SQLite<br/>data/{wallet_id}/trades.db")]
 
     classDef process fill:#cde2fb,stroke:#2a78d6,stroke-width:2px,color:#0b0b0b;
     classDef core fill:#ffe3cf,stroke:#eb6834,stroke-width:2px,color:#0b0b0b;
     classDef pipeline fill:#c9f0e1,stroke:#1baf7a,stroke-width:2px,color:#0b0b0b;
-    classDef strat fill:#fbdbe7,stroke:#e87ba4,stroke-width:2px,color:#0b0b0b;
     classDef exec fill:#fde7c8,stroke:#eda100,stroke-width:2px,color:#0b0b0b;
     classDef db fill:#ece7fb,stroke:#4a3aa7,stroke-width:2px,color:#0b0b0b;
 
     class DASH,ENGINE process
     class WC core
     class H,B,PE,R pipeline
-    class STRAT strat
     class EXEC exec
     class DB db
 ```
@@ -126,7 +119,7 @@ flowchart TD
 | Pattern | Where |
 |---|---|
 | Template Method | `BaseBrain.evaluate()` orchestrates; subclasses override `_calculate_probability()` |
-| Strategy | `BaseHunter` interface; `CryptoHunter` is the only hunter wired into the default `PolymarketScannerHunter` — `EconomyHunter` implements the same interface as a minimal example but isn't instantiated anywhere in production (see "Adding a topic" below). Also `trading/strategies/Strategy` for model-free arbitrage (`EventSumStrategy`) |
+| Strategy | `BaseHunter` interface; `CryptoHunter` is the only hunter wired into the default `PolymarketScannerHunter` — `EconomyHunter` implements the same interface as a minimal example but isn't instantiated anywhere in production (see "Adding a topic" below). |
 | Constructor DI | `WalletContext` bundles a wallet's config/state/db_path; most components take their dependencies through `__init__` rather than reading globals |
 | Sequential Pipeline | Hunt → Evaluate (Brain + PricingEngine) → Risk-check → Execute in `SequentialTradingPipeline` |
 | Factory | `get_brain_for_asset_type()` returns the right pricing model by asset class |
@@ -178,8 +171,7 @@ PolyBot/
 │   ├── sell_orders.py          # Fill-and-kill sell pricing
 │   ├── risk_manager.py         # PortfolioManager: take-profit, stop-loss, edge decay
 │   ├── kelly.py                # Kelly sizing
-│   ├── correlation.py          # Correlation between open positions
-│   └── strategies/             # Arbitrage strategies (disabled in the deployed env)
+│   └── correlation.py          # Correlation between open positions
 ├── store/                      # trades.db access shared by engine and dashboard
 │   ├── writer.py               # Schema init and engine writes
 │   ├── reader.py               # Dashboard and CI queries
@@ -268,22 +260,9 @@ The dashboard runs the trading engine in a background thread and auto-refreshes 
 
 ---
 
-## Arbitrage strategy — isolation status and gated entry points
+## History note
 
-Arbitrage (`EventSumStrategy` and its execution plumbing) is **not** isolated into its own module the way `CryptoHunter`/`EconomyHunter` live under `hunters/` — it's split across `trading/decision_pipeline.py`, `trading/executor.py`, and `trading/paper_venue.py`, interleaved with methods those files share with the crypto/model-driven path (`execute_trade`, `sell_position`, `_strategy_max_daily_trades`, `PaperVenue`'s market-order methods). A full extraction was assessed (~800 lines of genuinely arbitrage-specific code across three classes, none of it copy-paste — each piece calls back into shared state or shared executor/paper-adapter methods) and judged moderate-to-large, not worth the risk while arbitrage is simply parked rather than being actively developed. Instead, `ENABLE_ARBITRAGE` (default `True`) was audited as the single kill switch, confirmed as follows:
-
-- **`EventSumStrategy(...)` is constructed in exactly one production call site** (`SequentialTradingPipeline.__init__`), and is never invoked unless scanned.
-- **`_stage_strategy_scan()` is arbitrage's only production entry point**, called from exactly one place in the main loop (`run_forever()`). `if not self.config.enable_arbitrage: return` is its first line — before the `self.strategies` check, before the scan-interval throttle, before `PolymarketClient.get_multi_outcome_events()` (the Gamma API call), before any budget/cash reservation. When the flag is `False`: zero API calls, zero `strategy.scan()` calls, zero `STRATEGY-GROUP`/`STRATEGY-LEG`/`ARBITRAGE-FILL` log lines. Confirmed live via a 20-minute post-deploy log window with the flag off: 862 log rows, 0 arbitrage-related.
-- **`_execute_strategy_group()`, `TradeExecutor.execute_arbitrage_group()`, and its three dispatch targets** (`_execute_live_arbitrage_group`, `_execute_paper_limit_arbitrage_group`, `_simulate_full_fill_arbitrage_group`) each have exactly one production caller, all reachable only through the gated path above (verified by a full-repo search for every call site).
-- **`PaperVenue.place_limit_buy()`** (arbitrage's limit-order path) has exactly one caller, `_execute_paper_limit_arbitrage_group`, itself only reachable through the gate.
-- **Background/cleanup tasks no longer touch arbitrage positions at all while the flag is off** — this used to be a "by design" exception (see history below) and no longer is: `paper.resolve_closed_markets()` (every 15 min) and `portfolio_manager.manage_portfolio()` (every loop tick — the source of the `STOP-LOSS`/`TAKE-PROFIT`/`EV-CONVERGENCE` log lines) both still run unconditionally in `run_forever()`, but each now has its own arbitrage-specific branch gated behind the flag:
-  - `resolve_closed_markets(resolve_arbitrage=self.config.enable_arbitrage)` — when `False`, routes to `PaperVenue._resolve_non_arbitrage_closed_markets()`, which skips every market whose only tracked position came from `place_limit_buy()` (arbitrage's sole paper-fill path, tagged in `PaperVenue._arbitrage_tokens`) instead of calling `Engine.resolve_all()`. Crypto positions resolve exactly as before.
-  - `manage_portfolio()` — resolves each position's `asset_type` (already-existing lookup, used elsewhere for correlation exposure) and skips the entire per-position exit/analytics block via `PortfolioManager._is_arbitrage_position()` when it starts with `"Arbitrage::"` and `enable_arbitrage` is `False`. Crypto positions in the same loop are handled exactly as before.
-  
-  Both changes are scoped to the arbitrage-tagged position only — the surrounding function still runs unconditionally for everything else in the book.
-- **Shared state**: the Gate (`trading/gate.py`) is the one place both paths ask "already held?" (from the Ledger's open holdings, either side of a market) and "cooling down after an exit?"; the Account (`trading/account.py`) holds the one daily budget and trade counter both paths reserve against. Neither lets arbitrage create anything on the crypto path's behalf.
-
-**Bottom line: with `ENABLE_ARBITRAGE=False`, there is no remaining code path — regardless of what positions exist in the account — where arbitrage-specific logic executes at all**, new trade or otherwise. Re-run this same search (`EventSumStrategy(`, `_execute_strategy_group(`, `execute_arbitrage_group(`, `_execute_live_arbitrage_group(`, `_execute_paper_limit_arbitrage_group(`, `_simulate_full_fill_arbitrage_group(`, `place_limit_buy(`, `resolve_closed_markets(`, `_is_arbitrage_position(`, `_arbitrage_tokens`) across the repo before trusting this note again if the code has changed since.
+An arbitrage strategy (event-sum baskets) once ran beside the crypto strategy and has been removed. Databases written while it ran still load: its old rows keep the `arbitrage` strategy tag and `group_id` values, the schema is unchanged, and the engine leaves such leftover positions alone.
 
 ---
 
@@ -596,11 +575,6 @@ Required GitHub secrets: `AWS_ROLE_ARN`, ECR repository URL, EC2 instance ID.
 | `WANG_MIN_EDGE` | `0.05` | Minimum \|Wang edge\| (probability points) for the exit-side decay check |
 | `KELLY_FRACTION` | `0.25` | Fraction of full Kelly used for position sizing |
 | `MAX_DRAWDOWN_PCT` | `0.20` | Equity drop from peak that pauses new entries (exits still run) |
-| `ENABLE_ARBITRAGE` | `True` | Top-level kill switch for the arbitrage strategy path (EventSumStrategy). `False` skips it entirely at the top of the scan cycle — no Gamma event-discovery calls, no `strategy.scan()`, no `STRATEGY-GROUP`/`STRATEGY-LEG` logs — and also stops the periodic resolve-check and portfolio manager from touching any already-open arbitrage position (see "Arbitrage strategy — isolation status and gated entry points" below). Not the same as `ARBITRAGE_MAX_DAILY_TRADES=0`, which still scans/evaluates every cycle and only rejects at the budget gate |
-| `ARBITRAGE_DAILY_LIMIT_USD` | `50.0` | Daily USD budget reserved for the arbitrage strategy path — independent of `CRYPTO_DAILY_LIMIT_USD`, so one path can't starve the other's spend on the shared wallet balance |
-| `ARBITRAGE_MAX_DAILY_TRADES` | `50` | Daily trade-count cap for the arbitrage strategy path |
 | `CRYPTO_DAILY_LIMIT_USD` | `50.0` | Daily USD budget reserved for the crypto/model-driven strategy path |
 | `CRYPTO_MAX_DAILY_TRADES` | `50` | Daily trade-count cap for the crypto/model-driven strategy path |
-| `ARBITRAGE_ORDER_TIMEOUT_SECONDS` | `60` | Seconds to wait for each arbitrage leg's limit order to fill before cancelling the whole group |
-| `ARBITRAGE_CRYPTO_FIRST` | `True` | Scan crypto event groups before general ones, so crypto gets first claim on the arbitrage budget |
 | `FRED_API_KEY` | — | Only takes effect if `EconomyHunter` is wired into `PolymarketScannerHunter`'s `hunters=` list — not active in the default deployment (see "Market Discovery" above) |
