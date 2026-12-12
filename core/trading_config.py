@@ -81,9 +81,10 @@ class TradingConfig:
     trading_mode: str = "dry_run"
     paper_balance_usd: float = 1000.0
 
-    take_profit_pct: float = 0.20
-    stop_loss_pct: float = -0.50
-    min_hold_ev: float = -0.10
+    # The two exits, on (held token's best bid - entry) / entry. Provisional
+    # values: the TP/SL backtest (#85) informs the final ones.
+    take_profit_pct: float = 0.25
+    stop_loss_pct: float = -0.25
 
     loop_delay_seconds: float = 2.0
     max_daily_trades: int = 10
@@ -146,9 +147,8 @@ class TradingConfig:
             daily_limit_usd=float(os.getenv("DAILY_LIMIT_USD", "15.0")),
             max_bet_size_usd=float(os.getenv("MAX_BET_SIZE_USD", "3.0")),
             min_trading_balance=float(os.getenv("MIN_TRADING_BALANCE", "5.0")),
-            take_profit_pct=float(os.getenv("TAKE_PROFIT_PCT", "0.20")),
-            stop_loss_pct=float(os.getenv("STOP_LOSS_PCT", "-0.50")),
-            min_hold_ev=float(os.getenv("MIN_HOLD_EV", "-0.10")),
+            take_profit_pct=float(os.getenv("TAKE_PROFIT_PCT", "0.25")),
+            stop_loss_pct=float(os.getenv("STOP_LOSS_PCT", "-0.25")),
             loop_delay_seconds=float(os.getenv("ENGINE_LOOP_DELAY", "2.0")),
             max_daily_trades=int(os.getenv("MAX_DAILY_TRADES", "10")),
             trading_mode=os.getenv("TRADING_MODE", "dry_run").strip().lower(),

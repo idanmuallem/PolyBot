@@ -279,6 +279,12 @@ class ClobVenue:
             return order
         return SellFill(filled, bid_average(bids or [], filled, floor))
 
+    def best_bid(self, token_id: str) -> Optional[float]:
+        """The highest bid on the token's book (the price sell() fills
+        from), or None when the book has no bids or can't be read."""
+        bids = self._bids(str(token_id))
+        return max((price for price, _size in bids), default=None) if bids else None
+
     def place_limit_buy(
         self, market: MarketRef, side: str, usd: float, limit_price: float,
         shares: Optional[float] = None, log_func: Optional[Callable] = None,

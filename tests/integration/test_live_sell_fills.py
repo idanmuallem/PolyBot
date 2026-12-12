@@ -44,7 +44,8 @@ def _held(ctx):
 
 
 class _SeenAbove(FakeVenue):
-    """Positions are marked at *seen*, above what anyone bids."""
+    """Positions are marked, and their best bid read, at *seen*, above what
+    anyone bids by the time the sale arrives (the book moved in between)."""
     seen = 0.80
 
     def open_positions(self):
@@ -52,6 +53,9 @@ class _SeenAbove(FakeVenue):
         for p in positions:
             p.current_price = self.seen
         return positions
+
+    def best_bid(self, token_id):
+        return self.seen if super().best_bid(token_id) is not None else None
 
 
 @pytest.mark.parametrize("reason, floor", [("STOP-LOSS", 0.45), ("TAKE-PROFIT", 0.48)])

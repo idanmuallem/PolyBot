@@ -33,7 +33,6 @@ class PortfolioManager:
         self._last_resolve_check_at = 0.0
         self.take_profit_pct = float(config.take_profit_pct)
         self.stop_loss_pct = float(config.stop_loss_pct)
-        self.min_hold_ev = float(config.min_hold_ev)
 
         # Correlation exposure (see trading/correlation.py) — used both to
         # log correlation_exposure on new candidates and to feed the
@@ -158,19 +157,14 @@ class PortfolioManager:
             return 0.0
         return max(0.0, float(position_value) * min(1.0, sale.shares / shares))
 
-    def _position_live_ev(self, position) -> float:
-        live_ev = getattr(position, "live_ev", None)
-        if live_ev is not None:
-            return float(live_ev)
-        return float(getattr(position, "pnl_ratio", 0.0) or 0.0)
-
     def _cash(self) -> float:
         if self.account is not None:
             return self.account.refresh().cash
         return float(self.executor.get_balance())
 
-    def _sell(self, position, reason: str, log_func):
-        """Sell a whole position if the Gate allows it, record what sold and
+    def _sell(self, position, reason: str, log_func, price: Optional[float] = None):
+        """Sell a whole position at *price* (default: its mark) down to that
+        price's floor, if the Gate allows it, record what sold and
         report the attempt back to the Gate. Returns (SaleResult, gave_up):
         gave_up is True on the failure that reaches the exit attempt cap. A
         refused exit is not an attempt. Neither is finding no bid at the floor
@@ -182,7 +176,9 @@ class PortfolioManager:
             self.executor, self.ledger, log_func,
             token_id=str(self._position_field(position, "token_id", "") or ""),
             shares=float(self._position_field(position, "shares", 0.0) or 0.0),
-            price=float(self._position_field(position, "current_price", 0.0) or 0.0),
+            price=float(
+                price if price is not None else self._position_field(position, "current_price", 0.0) or 0.0
+            ),
             reason=reason,
             at=self.clock().astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
             entry_price=float(self._position_field(position, "initial_price", 0.0) or 0.0),
@@ -193,8 +189,10 @@ class PortfolioManager:
         sold = sale.status != sell_orders.FAILED
         return sale, self.gate.record_exit_attempt(position, sold=sold, reason=reason)
 
-    def _exit_position(self, position, level: str, threshold: float, extra: dict, log_func) -> bool:
-        """Sell a position and log the exit. Returns True if sold.
+    def _exit_position(self, position, level: str, threshold: float, extra: dict, log_func,
+                       price: Optional[float] = None) -> bool:
+        """Sell a position at *price* (default: its mark) and log the exit.
+        Returns True if sold.
 
         Gives up silently once the Gate's exit attempt cap is reached for
         the token — a position that can't sell isn't going to start
@@ -206,7 +204,9 @@ class PortfolioManager:
             return False
 
         shares = float(self._position_field(position, "shares", 0.0) or 0.0)
-        current_price = float(self._position_field(position, "current_price", 0.0) or 0.0)
+        current_price = float(
+            price if price is not None else self._position_field(position, "current_price", 0.0) or 0.0
+        )
         # Entry price — needed (alongside the exit "price" above) so the
         # dashboard's "Avg $/share (Closed)" stat can compute a genuine
         # per-share delta (price - initial_price) rather than needing to
@@ -214,7 +214,7 @@ class PortfolioManager:
         # exit reason.
         initial_price = float(self._position_field(position, "initial_price", 0.0) or 0.0)
 
-        sale, gave_up = self._sell(position, level, log_func)
+        sale, gave_up = self._sell(position, level, log_func, price=current_price)
         sold = sale.status in (sell_orders.SOLD, sell_orders.PARTIAL)
         if sold:  # what sold, at what it sold for
             shares, current_price = sale.shares, sale.price
@@ -494,23 +494,22 @@ class PortfolioManager:
             if self._is_legacy_arbitrage_position(position):
                 continue
 
-            pnl_ratio = float(self._position_field(position, "pnl_ratio", 0.0) or 0.0)
-
             self._update_position_analytics(position)
+
+            # Exits are judged on the held token's best bid, the price it
+            # could be sold at now. No bid: no exit check this tick.
+            token_id = str(self._position_field(position, "token_id", "") or "")
+            entry_price = float(self._position_field(position, "initial_price", 0.0) or 0.0)
+            bid = self.executor.venue.best_bid(token_id) if token_id else None
+            if bid is None or entry_price <= 0.0:
+                continue
+            pnl_ratio = (float(bid) - entry_price) / entry_price
 
             if pnl_ratio >= self.take_profit_pct:
                 self._exit_position(position, "TAKE-PROFIT", self.take_profit_pct,
-                                    {"pnl_ratio": pnl_ratio}, log_func)
-                continue
-
-            if pnl_ratio <= self.stop_loss_pct:
+                                    {"pnl_ratio": pnl_ratio, "bid": bid}, log_func, price=bid)
+            elif pnl_ratio <= self.stop_loss_pct:
                 self._exit_position(position, "STOP-LOSS", self.stop_loss_pct,
-                                    {"pnl_ratio": pnl_ratio}, log_func)
-                continue
-
-            estimated_hold_ev = self._position_live_ev(position)
-            if estimated_hold_ev < self.min_hold_ev:
-                self._exit_position(position, "EV-CONVERGENCE", self.min_hold_ev,
-                                    {"estimated_ev": round(estimated_hold_ev, 4)}, log_func)
+                                    {"pnl_ratio": pnl_ratio, "bid": bid}, log_func, price=bid)
 
         self.refresh_positions()

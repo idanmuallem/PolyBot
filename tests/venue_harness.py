@@ -5,6 +5,7 @@ scenario, whatever venue is under test:
 
     list_market(ref, yes_price)       -- make a binary market tradeable
     set_price(ref, side, price)       -- move one side's price
+    set_bid(ref, side, bid)           -- one side's best bid apart from its price (None: no bid)
     close_market(ref, winning_side)   -- close the market with a winner
     fail_position_reads()             -- positions can't be read (an outage)
     restore_position_reads()          -- ... until this
@@ -17,7 +18,7 @@ ledger in a temp dir with no network access.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, Tuple
+from typing import Dict, Optional, Tuple
 
 from trading.venue import MarketRef, SellFill, normalize_side
 
@@ -35,6 +36,7 @@ class PmTraderMarketStub:
         # key (slug or condition_id) -> market record
         self._markets: Dict[str, dict] = {}
         self._token_prices: Dict[str, float] = {}
+        self._bids: Dict[str, Optional[float]] = {}  # token -> best bid, where not its price
 
     # -- harness controls ----------------------------------------------------
 
@@ -56,6 +58,12 @@ class PmTraderMarketStub:
         record = self._record(ref)
         token = record["no_token"] if normalize_side(side) == "NO" else record["yes_token"]
         self._token_prices[token] = float(price)
+
+    def set_bid(self, ref: MarketRef, side: str, bid) -> None:
+        """One side's best bid, apart from its price (None: no bids)."""
+        record = self._record(ref)
+        token = record["no_token"] if normalize_side(side) == "NO" else record["yes_token"]
+        self._bids[token] = None if bid is None else float(bid)
 
     def close_market(self, ref: MarketRef, winning_side: str) -> None:
         record = self._record(ref)
@@ -109,7 +117,9 @@ class PmTraderMarketStub:
         if price is None:
             return OrderBook()
         level = OrderBookLevel(price=price, size=_BOOK_DEPTH)
-        return OrderBook(bids=[OrderBookLevel(price=price, size=_BOOK_DEPTH)], asks=[level])
+        bid = self._bids.get(token_id, price)
+        bids = [] if bid is None else [OrderBookLevel(price=bid, size=_BOOK_DEPTH)]
+        return OrderBook(bids=bids, asks=[level])
 
     def get_midpoint(self, token_id: str) -> float:
         return float(self._token_prices.get(token_id, 0.0))

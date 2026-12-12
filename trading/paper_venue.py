@@ -237,6 +237,25 @@ class PaperVenue:
         )
         return SellFill(float(result.trade.shares), float(result.trade.avg_price))
 
+    def best_bid(self, token_id: str) -> Optional[float]:
+        """The highest bid on the token's live book, read the way sell()
+        reads it. None for an unmapped token, a closed market, an empty
+        book or a failed read."""
+        mapping = self._token_map.get(str(token_id))
+        if not mapping:
+            return None
+        slug_or_id, outcome = mapping
+        try:
+            market = self.engine.api.get_market(slug_or_id)
+            if market.closed:
+                return None
+            book = self.engine.api.get_order_book(market.get_token_id(outcome))
+            bids = [float(level.price) for level in (book.bids or [])]
+        except Exception as exc:
+            logger.warning(f"[PAPER] Order book read failed for {slug_or_id} {outcome}: {exc}")
+            return None
+        return max(bids) if bids else None
+
     # Limit orders. buy() walks the book at whatever price fills the full
     # amount; a limit order caps the price paid, at the cost of possibly not
     # filling at all.

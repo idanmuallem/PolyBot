@@ -162,17 +162,18 @@ def test_executed_entry_blocks_the_next_evaluation_of_that_market(tmp_path):
 
 # ── Stage 2: post-exit cooldown (prevents same-market buy/exit/re-buy churn) ──
 
-def _exit_position(pipeline, level, pnl_ratio, live_ev, token_id="tok1"):
+def _exit_position(pipeline, bid, token_id="tok1"):
     """Drive a real exit through PortfolioManager.manage_portfolio() so the
     production cooldown-recording path in PortfolioManager._exit_position()
-    runs, not a hand-rolled shortcut."""
+    runs, not a hand-rolled shortcut. Entry is 0.40; *bid* is the held
+    token's best bid, which exits are judged on."""
     pos = Position(
         market_id="tok1", token_id=token_id, initial_price=0.40,
-        current_price=0.40, shares=10.0, value=4.0,
-        pnl_ratio=pnl_ratio, side="YES", live_ev=live_ev,
+        current_price=0.40, shares=10.0, value=4.0, pnl_ratio=0.0, side="YES",
     )
     pipeline.executor.get_open_positions = MagicMock(side_effect=[[pos], []])
     pipeline.executor.sell_position = MagicMock(return_value=SOLD_ALL)
+    pipeline.executor.venue.best_bid = lambda token: bid
     log_calls = []
     pipeline.portfolio_manager.manage_portfolio(
         lambda lvl, asset_type, tok, payload: log_calls.append((lvl, payload))
@@ -181,12 +182,13 @@ def _exit_position(pipeline, level, pnl_ratio, live_ev, token_id="tok1"):
 
 
 @freeze_time("2026-06-02T00:00:00+00:00")
-def test_exit_cooldown_blocks_immediate_rescan_after_ev_convergence():
+@pytest.mark.parametrize("level, bid", [("STOP-LOSS", 0.28), ("TAKE-PROFIT", 0.52)])
+def test_exit_cooldown_blocks_immediate_rescan_after_any_exit(level, bid):
     pipeline, bridge, _ = _make_pipeline()
     market = _market(price=0.40)  # market_id="tok1"
 
-    exit_log = _exit_position(pipeline, "EV-CONVERGENCE", pnl_ratio=0.05, live_ev=-0.50)
-    assert any(lvl == "EV-CONVERGENCE" for lvl, _ in exit_log)
+    exit_log = _exit_position(pipeline, bid)
+    assert any(lvl == level for lvl, _ in exit_log)
 
     captured = []
     pipeline.log_func = lambda lvl, asset_type, tok, payload: captured.append((lvl, payload))
@@ -201,30 +203,13 @@ def test_exit_cooldown_blocks_immediate_rescan_after_ev_convergence():
     assert skip_payload["reason"] == "exit_cooldown"
 
 
-@freeze_time("2026-06-02T00:00:00+00:00")
-def test_take_profit_exit_allows_immediate_rescan():
-    """A profitable exit is not churn -- re-entry must not be blocked."""
-    pipeline, bridge, _ = _make_pipeline()
-    market = _market(price=0.40)
-
-    exit_log = _exit_position(pipeline, "TAKE-PROFIT", pnl_ratio=0.25, live_ev=0.0)
-    assert any(lvl == "TAKE-PROFIT" for lvl, _ in exit_log)
-
-    mock_hunter = MagicMock()
-    mock_hunter.get_live_truth.return_value = 97_000.0
-    with patch("brains.crypto.HybridCryptoBrain._calculate_probability", return_value=0.70):
-        candidate = pipeline._stage_evaluate_ev(market, mock_hunter)
-
-    assert candidate is not None
-
-
 def test_exit_cooldown_expires_after_window():
     pipeline, bridge, _ = _make_pipeline()
     market = _market(price=0.40)
 
     with freeze_time("2026-06-02T00:00:00+00:00"):
-        exit_log = _exit_position(pipeline, "EV-CONVERGENCE", pnl_ratio=0.05, live_ev=-0.50)
-        assert any(lvl == "EV-CONVERGENCE" for lvl, _ in exit_log)
+        exit_log = _exit_position(pipeline, bid=0.28)
+        assert any(lvl == "STOP-LOSS" for lvl, _ in exit_log)
 
     with freeze_time("2026-06-03T01:00:00+00:00"):  # 25h later, past the 24h cooldown
         mock_hunter = MagicMock()
