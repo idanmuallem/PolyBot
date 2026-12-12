@@ -12,7 +12,8 @@ arbitrage leg inherits its strategy and group_id from the open position.
 """
 import pytest
 
-import ui.data_manager as dm
+import store.writer as sw
+import store.reader as sr
 from core.fees import FeeSchedule
 from core.models import MarketData
 from core.trading_config import TradingConfig
@@ -94,8 +95,8 @@ async def test_paper_arbitrage_fills_appear_in_dashboard_stats_and_transactions(
 
     await _run(pipeline, [_signal("tokA", 0.40), _signal("tokB", 0.40)], {"tokA": 0.40, "tokB": 0.40})
 
-    assert dm.get_trade_stats(db)["total_trades"] == 2
-    tx = dm.fetch_transactions(db)
+    assert sr.get_trade_stats(db)["total_trades"] == 2
+    tx = sr.fetch_transactions(db)
     assert sorted(tx["Market Name"]) == ["Test Event - tokA", "Test Event - tokB"]
     assert set(tx["Type"]) == {"BUY"}
 
@@ -123,7 +124,7 @@ async def test_dashboard_labels_arbitrage_trim_and_unwind_sales(tmp_path):
     unwound, _ = _make_pipeline(tmp_path)
     await _run(unwound, [_signal("tokC", 0.30), _signal("tokD", 0.35)], {"tokC": 0.25})
 
-    labels = set(dm.fetch_transactions(db)["Type"])
+    labels = set(sr.fetch_transactions(db)["Type"])
     assert {"SELL (Arb Trim)", "SELL (Arb Unwind)"} <= labels
 
 
@@ -184,7 +185,7 @@ async def test_partial_basket_completion_adds_only_the_missing_leg(tmp_path):
 @pytest.mark.asyncio
 async def test_basket_filled_after_switching_live_is_tagged_live(tmp_path):
     pipeline, ctx = _make_pipeline(tmp_path, live=live_fake(cash=1000.0))
-    dm.write_live_trading_requested(ctx.db_path, True)
+    sw.write_live_trading_requested(ctx.db_path, True)
 
     await _run(pipeline, [_signal("tokA", 0.40), _signal("tokB", 0.40)], {"tokA": 0.40, "tokB": 0.40})
 
@@ -257,7 +258,7 @@ async def test_held_leg_fees_count_toward_the_cost_of_completing_a_basket(tmp_pa
 def _live_basket(tmp_path):
     live = live_fake(cash=1000.0)
     pipeline, ctx = _make_pipeline(tmp_path, live=live)
-    dm.write_live_trading_requested(ctx.db_path, True)
+    sw.write_live_trading_requested(ctx.db_path, True)
     return pipeline, ctx, live, [_signal("tokA", 0.40), _signal("tokB", 0.40)]
 
 

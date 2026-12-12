@@ -8,7 +8,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-import ui.data_manager as dm
+import store.writer as sw
+import store.reader as sr
 from core.fees import FeeSchedule
 from core.bridge import DataBridge
 from core.trading_config import TradingConfig
@@ -40,7 +41,7 @@ def _make_pipeline(tmp_path, max_drawdown_pct=0.20):
         loop_delay_seconds=0.01,
     )
     db_path = str(tmp_path / "trades.db")
-    dm.init_db(db_path)
+    sw.init_db(db_path)
     ctx = WalletContext(wallet_id="test_wallet", config=config, bridge=DataBridge(), db_path=db_path)
     ctx.ledger = Ledger(db_path)
     ctx.executor = TradeExecutor(config=config, venue=venue)
@@ -100,6 +101,6 @@ async def test_engine_status_shows_the_account_snapshot(tmp_path):
 
     await _run_briefly(pipeline)
 
-    status = dm.read_engine_status(ctx.db_path)
+    status = sr.read_engine_status(ctx.db_path)
     assert status["current_balance"] == pytest.approx(50.0)
     assert status["open_position_value"] == pytest.approx(40.0)

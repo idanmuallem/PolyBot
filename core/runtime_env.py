@@ -17,7 +17,7 @@ from dotenv import load_dotenv
 from core.bridge import DataBridge
 from core.trading_config import TradingConfig, deployment_environment
 from core.wallet_context import WalletContext
-from ui import data_manager
+from store import reader as store_reader, writer as store_writer
 
 
 class StagingLockError(ValueError):
@@ -86,7 +86,7 @@ def validate_runtime_env(bridge: DataBridge) -> WalletContext:
 def restore_wallet_state(ctx: WalletContext) -> dict:
     """Restore starting_balance/start_of_day_equity onto ctx.bridge
     (starting balance from the last published engine_status; see
-    data_manager.restore_runtime_state). Cash and today's spend are not
+    store_reader.restore_runtime_state). Cash and today's spend are not
     written here: the engine's Account is their only writer, reading cash
     from the Venue and today's spend from the Ledger.
     init_db also runs the one-time hunt_history -> Ledger backfill. Seeds
@@ -101,8 +101,8 @@ def restore_wallet_state(ctx: WalletContext) -> dict:
     Returns the raw restore_runtime_state() dict for callers that want the
     "source" diagnostic field too.
     """
-    data_manager.init_db(ctx.db_path)
-    restored = data_manager.restore_runtime_state(db_path=ctx.db_path, fallback_starting_balance=0.0)
+    store_writer.init_db(ctx.db_path)
+    restored = store_reader.restore_runtime_state(db_path=ctx.db_path, fallback_starting_balance=0.0)
 
     ctx.bridge.starting_balance = float(restored["starting_balance"])
     ctx.bridge.start_of_day_equity = float(restored["start_of_day_equity"])
@@ -114,7 +114,7 @@ def restore_wallet_state(ctx: WalletContext) -> dict:
     # the engine process) only if no row exists yet (never overwrites an
     # operator's own choice on restart). This process's bridge.live_trading,
     # which the dashboard's toggle shows, is the recorded selection.
-    data_manager.seed_live_trading_requested_if_absent(ctx.db_path, ctx.config.is_live_run)
-    ctx.bridge.live_trading = data_manager.read_live_trading_requested(ctx.db_path)
+    store_writer.seed_live_trading_requested_if_absent(ctx.db_path, ctx.config.is_live_run)
+    ctx.bridge.live_trading = store_reader.read_live_trading_requested(ctx.db_path)
 
     return restored

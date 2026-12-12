@@ -3,7 +3,7 @@
 Before the Ledger existed, the only record of trades was the hunt_history
 event log. This migration replays that log once, in id order, and records
 every trade it can reconstruct as Ledger rows stamped with the original
-event times. It runs from ui.data_manager.init_db, in both the engine and
+event times. It runs from store.writer.init_db, in both the engine and
 the dashboard process.
 
 hunt_history is stamped in the host's local time and the Ledger in UTC, so

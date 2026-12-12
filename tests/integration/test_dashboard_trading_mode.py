@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 
-import ui.data_manager as dm
+import store.writer as sw
+import store.reader as sr
 
 DASHBOARD = str(Path(__file__).resolve().parents[2] / "ui" / "dashboard.py")
 
@@ -51,7 +52,7 @@ def db(st, tmp_path, monkeypatch):
     monkeypatch.setenv("POLYMARKET_PRIVATE_KEY", "0xtest")
     monkeypatch.setenv("POLYMARKET_PROXY_ADDRESS", "0xtest")
     st.cache_resource.clear()  # the bridge singleton
-    dm.init_db(path)
+    sw.init_db(path)
     return path
 
 
@@ -79,14 +80,14 @@ def _rerun(page):
 @pytest.mark.parametrize("configured, selected", [("live_run", False), ("dry_run", True)])
 def test_a_new_session_shows_the_recorded_selection_and_leaves_it(db, monkeypatch, configured, selected):
     _configure(monkeypatch, configured)
-    dm.write_live_trading_requested(db, selected)
+    sw.write_live_trading_requested(db, selected)
 
     page = _open_dashboard()
 
     assert page.toggle[0].value is selected
-    assert dm.read_live_trading_requested(db) is selected
+    assert sr.read_live_trading_requested(db) is selected
     _rerun(page)
-    assert dm.read_live_trading_requested(db) is selected
+    assert sr.read_live_trading_requested(db) is selected
 
 
 def test_toggling_changes_the_requested_mode(db):
@@ -94,12 +95,12 @@ def test_toggling_changes_the_requested_mode(db):
 
     page.toggle[0].set_value(True)
     _rerun(page)
-    assert dm.read_live_trading_requested(db) is True
+    assert sr.read_live_trading_requested(db) is True
     assert page.toggle[0].value is True
 
     page.toggle[0].set_value(False)
     _rerun(page)
-    assert dm.read_live_trading_requested(db) is False
+    assert sr.read_live_trading_requested(db) is False
     assert page.toggle[0].value is False
 
 
@@ -110,7 +111,7 @@ def test_without_a_recorded_selection_the_configured_mode_is_the_default(db, mon
     page = _open_dashboard()
 
     assert page.toggle[0].value is live
-    assert dm.read_live_trading_requested(db) is live
+    assert sr.read_live_trading_requested(db) is live
 
 
 def test_an_open_session_does_not_undo_a_selection_made_elsewhere(db):
@@ -123,5 +124,5 @@ def test_an_open_session_does_not_undo_a_selection_made_elsewhere(db):
 
     _rerun(first)
 
-    assert dm.read_live_trading_requested(db) is True
+    assert sr.read_live_trading_requested(db) is True
     assert first.toggle[0].value is True
