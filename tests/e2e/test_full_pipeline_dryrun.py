@@ -37,7 +37,6 @@ def _wire_ctx(ctx: WalletContext, log_func) -> None:
 _DRY_CONFIG = TradingConfig(
     trading_mode="dry_run",
     min_ev=0.30,
-    bankroll_usd=1000.0,
     daily_limit_usd=15.0,
     max_bet_size_usd=3.0,
     max_daily_trades=10,
@@ -48,10 +47,10 @@ _DRY_CONFIG = TradingConfig(
     private_key="",
     proxy_address="",
     # This test exercises generic pipeline plumbing (DRY-RUN/AUTO-TRADE/TRACK
-    # firing, budget tracking, cooldown caching) with numbers tuned against
-    # the brain's raw fair value — see test_full_pipeline_dryrun_wang_mode
-    # below for the Wang-adjusted path.
-    pricing_mode="legacy",
+    # firing, budget tracking) with numbers tuned against
+    # the brain's raw fair value (entry_k=1.0 trusts the brain fully) — see
+    # test_full_pipeline_loop_dry_run_anchored below for the market-anchored path.
+    entry_k=1.0,
 )
 
 
@@ -64,7 +63,6 @@ async def test_single_pipeline_loop_dry_run(tmp_path):
       - AUTO-TRADE log entry exists (Bug #1 regression: no NameError)
       - TRACK log entry has "fair", "ev", "bet_usd", "side" keys
       - total_spent_today increases
-      - market is added to seen_markets cooldown cache
     """
     bridge = DataBridge()
     bridge.current_balance = 100.0
@@ -80,7 +78,7 @@ async def test_single_pipeline_loop_dry_run(tmp_path):
         strike_price=95_000.0,
         question="Will BTC exceed $95,000 by next month?",
         market_name="Bitcoin — Will BTC exceed $95,000?",
-        initial_price=0.35,
+        initial_price=0.35, best_bid=0.35, best_ask=0.35,
         volume=500_000.0,
         expiry_date=expiry,
         no_market_id="tok_btc_no",
@@ -107,7 +105,7 @@ async def test_single_pipeline_loop_dry_run(tmp_path):
 
     with patch.object(TradeExecutor, "get_open_positions", return_value=[]), \
          patch.object(TradeExecutor, "get_balance", return_value=100.0), \
-         patch.object(CryptoHunter, "hunt", return_value=sample_market), \
+         patch.object(CryptoHunter, "hunt", return_value=[sample_market]), \
          patch.object(CryptoHunter, "get_live_truth", return_value=97_000.0):
 
         _wire_ctx(ctx, spy_log)
@@ -132,30 +130,24 @@ async def test_single_pipeline_loop_dry_run(tmp_path):
     # 3. Budget was spent
     assert pipeline.account.snapshot().spent_today > 0, "total_spent_today should be > 0"
 
-    # 4. Market was cached as seen
-    assert "tok_btc" in pipeline.hunter.seen_markets
-
-    # 5. TRACK entry has required payload keys
+    # 4. TRACK entry has required payload keys
     track_entries = [c for c in log_calls if c["level"] == "TRACK"]
     assert track_entries, "No TRACK entry found"
     track_payload = track_entries[0]["payload"]
     for key in ("post_prob", "ev", "bet_usd", "side"):
         assert key in track_payload, f"TRACK payload missing key: {key!r}"
-    # legacy mode: no Wang adjustment applied.
-    assert track_payload["pricing_mode"] == "legacy"
-    assert track_payload["wang_fair_value"] is None
+    assert track_payload["entry_k"] == pytest.approx(1.0)
 
 
-_WANG_DRY_CONFIG = TradingConfig(
+_ANCHORED_DRY_CONFIG = TradingConfig(
     trading_mode="dry_run",
     # min_ev relaxed to 0.10 (below DEFAULT_MIN_EV=0.50): this test exercises
     # pipeline plumbing (DRY-RUN/TRACK firing, payload keys) with a real,
     # unmocked brain, not a specific calibration value - the observed edge
     # here depends on entry_k (currently a documented neutral default, see
     # DEFAULT_ENTRY_K in core/trading_config.py), not a value this test
-    # should pin. Same rationale as wang_min_edge=0.0 below.
+    # should pin.
     min_ev=0.10,
-    bankroll_usd=1000.0,
     daily_limit_usd=15.0,
     max_bet_size_usd=3.0,
     max_daily_trades=10,
@@ -165,22 +157,15 @@ _WANG_DRY_CONFIG = TradingConfig(
     max_tte_days=180,
     private_key="",
     proxy_address="",
-    pricing_mode="wang",
-    # wang_min_edge relaxed to 0.0: this test exercises pipeline plumbing
-    # (DRY-RUN/TRACK firing, payload keys), not the min-edge gate itself -
-    # market blending (see BaseBrain.evaluate()) shrinks edges enough that a
-    # real, unmocked brain's edge here isn't reliably above 0.05.
-    wang_min_edge=0.0,
 )
 
 
 @pytest.mark.asyncio
-async def test_full_pipeline_loop_dry_run_wang_mode(tmp_path):
-    """Same loop as test_single_pipeline_loop_dry_run, but in Wang pricing
-    mode: verifies a trade still fires end-to-end and the TRACK payload
-    carries the Wang fields (raw_probability, wang_lambda, wang_fair_value,
-    wang_edge) needed to compare Wang-adjusted decisions against the legacy
-    raw-EV path.
+async def test_full_pipeline_loop_dry_run_anchored(tmp_path):
+    """Same loop as test_single_pipeline_loop_dry_run, but with the
+    market-anchored entry pricing: verifies a trade still fires end-to-end
+    and the TRACK payload carries the pricing fields (pre_prob, entry_k,
+    edge) needed to compare anchored decisions against the raw brain.
     """
     bridge = DataBridge()
     bridge.current_balance = 100.0
@@ -195,15 +180,15 @@ async def test_full_pipeline_loop_dry_run_wang_mode(tmp_path):
     # the NO side (real edge is ~0.33 here under DEFAULT_ENTRY_K=0.5).
     expiry = (datetime.now(timezone.utc) + timedelta(days=29)).isoformat()
     sample_market = MarketData(
-        market_id="tok_btc_wang",
+        market_id="tok_btc_anchored",
         asset_type="Crypto::BTCUSDT",
         strike_price=95_000.0,
         question="Will BTC exceed $95,000 by next month?",
         market_name="Bitcoin — Will BTC exceed $95,000?",
-        initial_price=0.70,
+        initial_price=0.70, best_bid=0.70, best_ask=0.70,
         volume=500_000.0,
         expiry_date=expiry,
-        no_market_id="tok_btc_wang_no",
+        no_market_id="tok_btc_anchored_no",
     )
 
     log_calls = []
@@ -219,20 +204,19 @@ async def test_full_pipeline_loop_dry_run_wang_mode(tmp_path):
     from trading.decision_pipeline import SequentialTradingPipeline
 
     ctx = WalletContext(
-        wallet_id="test_wallet_wang",
-        config=_WANG_DRY_CONFIG,
+        wallet_id="test_wallet_anchored",
+        config=_ANCHORED_DRY_CONFIG,
         bridge=bridge,
-        db_path=str(tmp_path / "trades_wang.db"),
+        db_path=str(tmp_path / "trades_anchored.db"),
     )
 
     with patch.object(TradeExecutor, "get_open_positions", return_value=[]), \
          patch.object(TradeExecutor, "get_balance", return_value=100.0), \
-         patch.object(CryptoHunter, "hunt", return_value=sample_market), \
+         patch.object(CryptoHunter, "hunt", return_value=[sample_market]), \
          patch.object(CryptoHunter, "get_live_truth", return_value=93_000.0):
 
         _wire_ctx(ctx, spy_log)
         pipeline = SequentialTradingPipeline(ctx=ctx, log_func=spy_log, delay=0.01)
-        assert pipeline.pricing_mode == "wang"
 
         try:
             await asyncio.wait_for(pipeline.run_forever(), timeout=1.0)
@@ -247,9 +231,8 @@ async def test_full_pipeline_loop_dry_run_wang_mode(tmp_path):
     assert track_entries, "No TRACK entry found"
     payload = track_entries[0]["payload"]
 
-    assert payload["pricing_mode"] == "wang"
-    for key in ("pre_prob", "wang_lambda", "wang_fair_value", "wang_edge"):
+    for key in ("pre_prob", "entry_k", "edge"):
         assert key in payload and payload[key] is not None, f"TRACK payload missing/None: {key!r}"
-    # The Wang adjustment should have moved post_prob away from the brain's
+    # The market anchoring should have moved post_prob away from the brain's
     # raw probability — that's the whole point of routing through evaluate().
     assert payload["post_prob"] != pytest.approx(payload["pre_prob"])

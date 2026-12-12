@@ -79,7 +79,7 @@ def test_paper_model_entry_is_backfilled_once_with_its_entry_details(db):
     assert holding.entry_price == pytest.approx(0.40)
     assert holding.pre_prob == pytest.approx(0.66)
     assert holding.post_prob == pytest.approx(0.62)
-    assert holding.wang_edge == pytest.approx(0.12)
+    assert holding.edge == pytest.approx(0.12)
     assert holding.asset_type == "Crypto::BTCUSDT"
     assert holding.market_name == "Will BTC exceed $100k?"
     assert holding.opened_at == "2026-09-01 10:00:00"

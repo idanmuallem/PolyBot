@@ -27,7 +27,7 @@ class DataBridge:
         self.drawdown_paused = False  # published by the Account (trading/account.py), for display
         self.peak_equity = 0.0
         self.current_drawdown_pct = 0.0
-        self.position_analytics = {}  # token_id -> Wang edge-decay/asset_type snapshot (see PortfolioManager)
+        self.position_analytics = {}  # token_id -> asset_type snapshot (see PortfolioManager)
         self.current_portfolio = []
         self.open_position_value = 0.0
         self.unrealized_pnl = 0.0

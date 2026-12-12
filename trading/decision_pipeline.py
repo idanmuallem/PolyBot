@@ -1,10 +1,12 @@
 """Central sequential trading pipeline.
 
 Pipeline order per loop:
-1. Hunt   — find active markets via PolymarketScannerHunter
-2. Evaluate — compute fair value, EV, side (YES/NO)
-3. Risk & Budget — position sizing, portfolio optimization, cash guards
+1. Hunt   — find every active market via PolymarketScannerHunter
+2. Evaluate — compute fair value, EV, side (YES/NO) for each; keep those
+   clearing MIN_EV, best EV first
+3. Risk & Budget — the Stake, portfolio optimization, cash guards
 4. Execute — submit order via TradeExecutor
+Steps 3-4 repeat per candidate until the budget, trade count or cash runs out.
 """
 
 import asyncio
@@ -22,7 +24,6 @@ from core.wallet_context import WalletContext
 from trading.account import Account, Refused
 from trading.end_of_tick import EndOfTick
 from trading.gate import Skip
-from trading.kelly import kelly_bet_size
 from trading.venue import (
     most_fee_on_buy,
 )
@@ -37,23 +38,17 @@ class CandidateTrade:
     question: str
     post_prob: float
     pre_prob: float
-    kelly_size: float       # raw Kelly criterion fraction (edge/odds), before confidence/kelly_fraction scaling
-    kelly_bet_usd: float    # Kelly dollar bet size — confidence- and kelly_fraction-scaled, before the Account's caps
     model_used: str
-    price_yes: float
+    price_yes: float                   # Executable price of YES (best ask)
+    price_no: float                    # Executable price of NO (1 - best bid)
     side: str
     ev_yes: float
     ev_no: float
     final_ev: float
     entry_price: float
-    pricing_mode: str = "wang"
-    wang_lambda: Optional[float] = None  # name kept for continuity; holds entry_k
-    # (logit-shrink strength) as of the entry-side redesign, not a Wang
-    # probit lambda. See core/models.py TradeSignal.wang_lambda.
-    wang_fair_value: Optional[float] = None
-    wang_edge: Optional[float] = None
+    entry_k: Optional[float] = None    # the market-anchor trust dial applied (see TradeSignal)
+    edge: Optional[float] = None       # the chosen side's fair value - its Executable price
     strategy_type: str = "model"       # "model" for brain-driven trades
-    kelly_fraction_used: float = 0.0   # the config.kelly_fraction applied when this bet was sized
     correlation_exposure: float = 0.0  # avg correlation with the currently open book (see trading/correlation.py)
     # Entry-snapshot inputs, logged so forward calibration (see
     # scripts/forward_calibration.py) can bucket resolved trades by moneyness
@@ -85,12 +80,9 @@ class SequentialTradingPipeline:
         self.max_bet_size_usd = float(self.config.max_bet_size_usd)
         self.safe_minimum = 1.0
 
-        # Wang Transform pricing — all of it (Wang Transform, market blending)
-        # now lives in BaseBrain.evaluate() (brains/base.py), which this
-        # pipeline calls directly rather than re-deriving fair value itself.
-        # "legacy" skips both layers for A/B comparison (see _stage_evaluate_ev).
-        self.pricing_mode = str(getattr(self.config, "pricing_mode", "wang") or "wang").lower()
-        self.wang_min_edge = float(getattr(self.config, "wang_min_edge", 0.05))
+        # Entry pricing (the market-anchored blend) lives in
+        # BaseBrain.evaluate() (brains/base.py), which this pipeline calls
+        # directly rather than re-deriving fair value itself.
 
         self.executor = ctx.executor
         self.hunter = ctx.scanner
@@ -140,8 +132,8 @@ class SequentialTradingPipeline:
         self.portfolio_manager.clock = self.clock
 
         self.end_of_tick = EndOfTick(
-            executor=self.executor, ledger=self.ledger, bridge=self.bridge, db_path=self.db_path,
-            active_venue=lambda: self.venue, clock=self.clock, log_func=log_func,
+            ledger=self.ledger, bridge=self.bridge, db_path=self.db_path,
+            active_venue=lambda: self.venue, log_func=log_func,
         )
 
         self._sync_account()
@@ -158,58 +150,72 @@ class SequentialTradingPipeline:
         self.account.refresh()
 
     def _reject(self, level: str, candidate: CandidateTrade, payload: dict):
-        """Log a rejection, cool down the market, and signal the pipeline to skip."""
+        """Log a rejection and signal the pipeline to skip the candidate."""
         self.log_func(level, candidate.asset_type, candidate.token_id, payload)
-        self.hunter.add_to_cooldown(candidate.token_id)
         return 0.0, None
 
     @staticmethod
     def _analytics_log_fields(candidate: CandidateTrade) -> dict:
-        """Pricing/risk fields for log payloads (Phase 3 Wang fields, Phase 7
-        strategy/kelly/correlation fields) — lets us compare raw-brain EV
-        against the Wang-adjusted edge, and separate model-driven from
-        strategy-driven performance, from the trade history alone."""
+        """Pricing/risk fields for log payloads (pricing, strategy and
+        correlation fields) — lets us compare the raw brain against the
+        market-anchored edge, from the trade history alone."""
         return {
-            "pricing_mode": candidate.pricing_mode,
             "pre_prob": round(candidate.pre_prob, 4),
-            "wang_lambda": round(candidate.wang_lambda, 4) if candidate.wang_lambda is not None else None,
-            "wang_fair_value": round(candidate.wang_fair_value, 4) if candidate.wang_fair_value is not None else None,
-            "wang_edge": round(candidate.wang_edge, 4) if candidate.wang_edge is not None else None,
+            "post_prob": round(candidate.post_prob, 4),
+            "entry_k": round(candidate.entry_k, 4) if candidate.entry_k is not None else None,
+            "edge": round(candidate.edge, 4) if candidate.edge is not None else None,
             "strategy_type": candidate.strategy_type,
-            "kelly_fraction_used": round(candidate.kelly_fraction_used, 4),
             "correlation_exposure": round(candidate.correlation_exposure, 4),
         }
 
-    async def _stage_hunt(self):
-        """Run market discovery off the event loop.
+    async def _stage_hunt(self) -> list:
+        """Run market discovery off the event loop: every (market, hunter)
+        found this tick.
 
-        get_active_markets() does up to 30 synchronous HTTP round-trips
-        (see PolymarketScannerHunter.get_active_markets / CryptoHunter.hunt)
-        — calling it directly would block this coroutine's single-threaded
-        event loop for the whole scan, starving every other stage (including
-        every other stage) until it returns. asyncio.to_thread
-        runs it on a worker thread instead, so the loop stays free.
+        get_active_markets() does synchronous HTTP round-trips (Gamma pages,
+        spot/vol per asset; see CryptoHunter.hunt) — calling it directly
+        would block this coroutine's single-threaded event loop for the
+        whole scan. asyncio.to_thread runs it on a worker thread instead,
+        so the loop stays free.
         """
         t0 = time.monotonic()
-        market, hunter = await asyncio.to_thread(self.hunter.get_active_markets, self.log_func)
+        found = await asyncio.to_thread(self.hunter.get_active_markets, self.log_func)
         elapsed = time.monotonic() - t0
-        self.log_func("HUNT-TIMING", "Pipeline", "", {"elapsed_s": round(elapsed, 1)})
+        self.log_func("HUNT-TIMING", "Pipeline", "", {"elapsed_s": round(elapsed, 1), "markets": len(found)})
 
-        if not market or not hunter:
+        if not found:
             self.bridge.status = "No markets found. Waiting..."
-            return None
-        return market, hunter
+        return found
+
+    def _stage_rank(self, candidates: list) -> list:
+        """The candidates that clear MIN_EV (the one entry threshold), best
+        EV first. Those that fail it are logged and dropped."""
+        ranked = []
+        for candidate in candidates:
+            if candidate.final_ev < self.min_ev_threshold:
+                self._reject("REJECTED", candidate, {
+                    "market_name": candidate.question,
+                    "reason": "EV below dynamic threshold",
+                    "ev_yes": round(candidate.ev_yes, 4),
+                    "ev_no": round(candidate.ev_no, 4),
+                    "side": candidate.side,
+                    "ev": round(candidate.final_ev, 4),
+                    "threshold": self.min_ev_threshold,
+                    **self._analytics_log_fields(candidate),
+                })
+                continue
+            ranked.append(candidate)
+        return sorted(ranked, key=lambda c: c.final_ev, reverse=True)
+
+    def _entries_exhausted(self) -> bool:
+        """No further entry can go through this tick: cash is gone, or the
+        Account refuses the next Stake (budget spent, trade count reached)."""
+        return self.account.cash < self.safe_minimum or isinstance(self.account.reserve(), Refused)
 
     def _stage_evaluate_ev(self, market, hunter) -> CandidateTrade | None:
         token_id = str(getattr(market, "market_id", "") or "")
         asset_type = str(getattr(market, "asset_type", "") or "")
         question = str(getattr(market, "market_name", "") or getattr(market, "question", ""))
-
-        # Every market gets one look per cooldown window. Period. Every exit
-        # path below used to call add_to_cooldown() individually and at
-        # least one (live_truth unavailable) forgot to - doing it once here,
-        # unconditionally, before any evaluation begins, replaces all of them.
-        self.hunter.add_to_cooldown(token_id)
 
         # Already held (YES or NO side, per the Ledger) or inside the
         # post-exit cooldown: see trading/gate.py.
@@ -223,18 +229,10 @@ class SequentialTradingPipeline:
         self.bridge.market_asset_type = asset_type
         self.bridge.current_token_id = token_id
 
-        poly_price = float(getattr(market, "initial_price", 0.0) or 0.0)
-        self.bridge.market_poly = poly_price
-
-        if poly_price < PRICE_FLOOR or poly_price > PRICE_CEILING:
-            self.log_func("FILTERED", asset_type, token_id, {
-                "market_name": question,
-                "reason": "entry price out of bounds",
-                "poly_price": round(float(poly_price), 4),
-                "price_floor": PRICE_FLOOR,
-                "price_ceiling": PRICE_CEILING,
-            })
-            return None
+        # The price bounds apply to the chosen side's Executable price, in
+        # _stage_risk_and_budget(); the hunter passed on only markets with
+        # both quotes and at least one side inside them.
+        self.bridge.market_poly = float(getattr(market, "initial_price", 0.0) or 0.0)
 
         live_truth = hunter.get_live_truth(market)
         if live_truth is None:
@@ -250,21 +248,11 @@ class SequentialTradingPipeline:
         brain = get_brain_for_asset_type(asset_type)
 
         # Pricing (market-anchored interpolation between market and brain) is
-        # computed inside evaluate() — see brains/base.py. "legacy" mode uses
-        # entry_k=1.0, which under the market-anchored design means "trust the
-        # brain fully" (post_prob == raw brain probability, market ignored) —
-        # exactly the raw-probability A/B baseline. entry_k=0.0 would be the
-        # opposite (defer fully to market).
-        if self.pricing_mode == "legacy":
-            signal = brain.evaluate(
-                market, live_truth, min_ev=self.min_ev_threshold,
-                entry_k=1.0,
-            )
-        else:
-            signal = brain.evaluate(
-                market, live_truth, min_ev=self.min_ev_threshold,
-                entry_k=self.config.entry_k,
-            )
+        # computed inside evaluate() — see brains/base.py.
+        signal = brain.evaluate(
+            market, live_truth, min_ev=self.min_ev_threshold,
+            entry_k=self.config.entry_k,
+        )
 
         # Read AFTER evaluate() — get_brain_for_asset_type() constructs a
         # fresh brain every call, so last_model_used only reflects this
@@ -275,30 +263,14 @@ class SequentialTradingPipeline:
 
         pre_prob = signal.pre_prob
         post_prob = signal.post_prob
-        confidence = signal.confidence
 
-        if self.pricing_mode == "legacy":
-            wang_lambda = wang_fair_value = wang_edge = None
-        else:
-            wang_lambda = signal.wang_lambda
-            wang_fair_value = signal.wang_fair_value
-            wang_edge = signal.wang_edge
-
-            if abs(wang_edge) < self.wang_min_edge:
-                self.log_func("SCAN-SKIP", asset_type, token_id, {
-                    "reason": "wang_edge below minimum",
-                    "pre_prob": round(pre_prob, 4),
-                    "wang_lambda": round(wang_lambda, 4),
-                    "wang_fair_value": round(wang_fair_value, 4),
-                    "wang_edge": round(wang_edge, 4),
-                    "wang_min_edge": self.wang_min_edge,
-                })
-                return None
+        entry_k = signal.entry_k
+        edge = signal.edge
 
         self.bridge.forecast = float(post_prob)
 
-        price_yes = float(poly_price)
-        price_no = max(1e-9, 1.0 - price_yes)
+        price_yes = market.executable_price("YES")
+        price_no = market.executable_price("NO")
         fair_no = 1.0 - float(post_prob)
         ev_yes = signal.ev_yes
         ev_no = signal.ev_no
@@ -308,35 +280,17 @@ class SequentialTradingPipeline:
         final_ev = signal.expected_value
         entry_price = float(signal.entry_price)
 
-        # Kelly sizing (trading/kelly.py): kelly_optimal = edge/odds for
-        # whichever side was actually picked, on its cost per share (price
-        # plus fee) — edge is fair - cost, odds are 1 - cost — scaled by
-        # model confidence and kelly_fraction (quarter-Kelly by default).
-        # The max-bet ceiling and daily budget are applied by
-        # Account.reserve() at the risk stage.
-        fair_side = float(post_prob) if side == "YES" else fair_no
-        kelly_edge = fair_side - float(signal.entry_cost)
-        kelly_odds = 1.0 - float(signal.entry_cost)
-
-        kelly_raw_fraction = signal.kelly_size
-        kelly_bet_usd = kelly_bet_size(
-            kelly_edge, kelly_odds, confidence,
-            kelly_fraction=float(self.config.kelly_fraction),
-            bankroll_usd=float(self.config.bankroll_usd),
-        )
-
         # Correlation exposure (see trading/correlation.py): how correlated
         # this candidate is with the currently open book, on average — logged
         # for analysis, not yet a hard sizing input (that's future work).
         correlation_exposure = self.portfolio_manager.correlation_exposure_for(asset_type)
 
         diag = (
-            f"[EV-MATH] mode={self.pricing_mode} raw_p={pre_prob:.3f} "
+            f"[EV-MATH] raw_p={pre_prob:.3f} "
             f"YES(P: {price_yes:.3f}, FV: {float(post_prob):.3f}, EV: {ev_yes:.2f}) | "
             f"NO(P: {price_no:.3f}, FV: {fair_no:.3f}, EV: {ev_no:.2f}) | PICK: {side}"
+            f" | entry_k={entry_k:.3f} edge={edge:.3f}"
         )
-        if wang_edge is not None:
-            diag += f" | wang_lambda={wang_lambda:.3f} wang_edge={wang_edge:.3f}"
         print(diag)
         self.bridge.terminal_logs.appendleft(diag)
 
@@ -347,21 +301,17 @@ class SequentialTradingPipeline:
             question=question,
             post_prob=float(post_prob),
             pre_prob=pre_prob,
-            kelly_size=float(kelly_raw_fraction),
-            kelly_bet_usd=float(kelly_bet_usd),
             model_used=model_used,
             price_yes=price_yes,
+            price_no=price_no,
             side=side,
             ev_yes=float(ev_yes),
             ev_no=float(ev_no),
             final_ev=float(final_ev),
             entry_price=float(entry_price),
-            pricing_mode=self.pricing_mode,
-            wang_lambda=wang_lambda,
-            wang_fair_value=wang_fair_value,
-            wang_edge=wang_edge,
+            entry_k=entry_k,
+            edge=edge,
             strategy_type="model",
-            kelly_fraction_used=float(self.config.kelly_fraction),
             correlation_exposure=float(correlation_exposure),
             spot=(
                 float(live_truth.get("spot_price") or 0.0)
@@ -383,18 +333,6 @@ class SequentialTradingPipeline:
             })
             return 0.0, None
 
-        if candidate.final_ev < self.min_ev_threshold:
-            return self._reject("REJECTED", candidate, {
-                "market_name": candidate.question,
-                "reason": "EV below dynamic threshold",
-                "ev_yes": round(candidate.ev_yes, 4),
-                "ev_no": round(candidate.ev_no, 4),
-                "side": candidate.side,
-                "ev": round(candidate.final_ev, 4),
-                "threshold": self.min_ev_threshold,
-                **self._analytics_log_fields(candidate),
-            })
-
         if candidate.entry_price < PRICE_FLOOR or candidate.entry_price > PRICE_CEILING:
             return self._reject("FILTERED", candidate, {
                 "market_name": candidate.question,
@@ -404,20 +342,17 @@ class SequentialTradingPipeline:
                 "price_floor": PRICE_FLOOR,
                 "price_ceiling": PRICE_CEILING,
                 "price_yes": round(candidate.price_yes, 4),
-                "price_no": round(1.0 - candidate.price_yes, 4),
+                "price_no": round(candidate.price_no, 4),
             })
 
-        # The Account caps the Kelly size at the max-bet ceiling and what is
-        # left of today's budget, or refuses it (budget spent, daily trade
-        # count reached).
-        target_bet = candidate.kelly_bet_usd
-        budget = self.account.reserve("crypto", target_bet)
+        # Every entry spends the Stake; the Account caps it at what is left
+        # of today's budget, or refuses it (budget spent, daily trade count
+        # reached).
+        budget = self.account.reserve()
         if isinstance(budget, Refused):
             return self._reject("REJECTED", candidate, {
                 "market_name": candidate.question,
                 "reason": budget.reason,
-                "kelly_size": round(candidate.kelly_size, 4),
-                "kelly_bet_usd": round(candidate.kelly_bet_usd, 4),
                 **budget.detail,
             })
         desired_bet = budget.usd
@@ -428,24 +363,16 @@ class SequentialTradingPipeline:
         available_cash = cash_balance
         freed_cash = 0.0
         if available_cash < cash_needed:
-            # First pass: swap out positions with materially worse EV
+            # Opportunity swap: sell only positions this candidate beats by
+            # min_improvement (judged on their sell value).
             try:
-                freed_cash = float(self.portfolio_manager.optimize_for_candidate(
-                    candidate.final_ev, min_improvement=0.10, log_func=self.log_func,
-                ))
+                self.portfolio_manager.free_up_capital(cash_needed, candidate.final_ev, self.log_func)
             except Exception as exc:
-                print(f"[PIPELINE] Portfolio optimization failed: {exc}")
-            available_cash += freed_cash
-
-            # Second pass: if still short, sell weakest positions regardless of EV
-            if available_cash < cash_needed:
-                try:
-                    self.portfolio_manager.free_up_capital(cash_needed, self.log_func)
-                except Exception as exc:
-                    print(f"[PIPELINE] free_up_capital failed: {exc}")
+                print(f"[PIPELINE] free_up_capital failed: {exc}")
 
             # What the sales actually freed, as the Venue reports it.
             available_cash = self.account.refresh().cash
+            freed_cash = max(0.0, available_cash - cash_balance)
 
         approved_bet = desired_bet
         if available_cash < cash_needed:
@@ -473,13 +400,12 @@ class SequentialTradingPipeline:
 
         return approved_bet, {
             "available_cash": available_cash,
-            "target_bet": target_bet,
             "desired_bet": desired_bet,
         }
 
     def _record_model_entry(self, candidate: CandidateTrade, entry) -> None:
         """Record one model entry in the Ledger, with its entry details.
-        Token, side, price and shares are what the executor placed
+        Token, side, price and shares are what filled
         (TradeExecutor.evaluate_and_execute()'s PlacedEntry)."""
         if self.ledger is None:
             return
@@ -495,8 +421,7 @@ class SequentialTradingPipeline:
             market_name=candidate.question,
             pre_prob=float(candidate.pre_prob),
             post_prob=float(candidate.post_prob),
-            wang_edge=candidate.wang_edge,
-            order_id=getattr(entry, "order_id", None),
+            edge=candidate.edge,
             at=self._stamp(),
         )
 
@@ -537,7 +462,7 @@ class SequentialTradingPipeline:
             market=candidate.market,
             fair_value=float(candidate.post_prob),
             ev=float(candidate.final_ev),
-            current_poly_price=float(candidate.price_yes),
+            entry_price=float(candidate.entry_price),
             bet_amount_usd=float(approved_bet),
             side=candidate.side,
             log_func=self.log_func,
@@ -546,7 +471,7 @@ class SequentialTradingPipeline:
 
         if executed:
             self._record_model_entry(candidate, entry)
-            self.account.record_fill("crypto", float(approved_bet))
+            self.account.record_fill(entry.cost)  # only what filled is spent
             account = self.account.refresh()
             total_equity = account.equity
 
@@ -558,13 +483,11 @@ class SequentialTradingPipeline:
                 "ev_yes": round(float(candidate.ev_yes), 4),
                 "ev_no": round(float(candidate.ev_no), 4),
                 "side": candidate.side,
-                "kelly": round(float(candidate.kelly_size), 4),
                 "bet_usd": round(float(approved_bet), 2),
                 **self._analytics_log_fields(candidate),
                 "executed": bool(executed),
                 "total_equity": round(float(total_equity), 4),
                 "max_bet_size_usd": round(float(self.max_bet_size_usd), 2),
-                "target_bet_unclamped": round(float(risk_context.get("target_bet", 0.0)), 2),
                 "target_bet_usd": round(float(approved_bet), 2),
                 "available_cash": round(float(risk_context.get("available_cash", 0.0)), 2),
                 "spent_today": round(float(account.spent_today), 2),
@@ -578,12 +501,10 @@ class SequentialTradingPipeline:
                 # analytics fields) is the brain's raw probability; spot/tte_days
                 # let the analysis bucket by moneyness and horizon. None of
                 # these can be reconstructed after the fact.
-                "market_price_yes": round(float(candidate.price_yes), 4),
+                "market_price_yes": round(float(candidate.market.implied_prob()), 4),
                 "spot": round(float(getattr(candidate, "spot", 0.0)), 2),
                 "tte_days": round(float(getattr(candidate, "tte_days", 0.0)), 4),
             })
-
-        self.hunter.add_to_cooldown(candidate.token_id)
 
     async def run_forever(self):
         while True:
@@ -593,7 +514,9 @@ class SequentialTradingPipeline:
     async def tick(self):
         """One engine loop iteration: mode switch, sync, resolution and exits
         (PortfolioManager), the end-of-tick step (settle, reconcile, publish
-        status), then new entries (unless paused)."""
+        status), then new entries (unless paused): every market found is
+        evaluated, and those clearing MIN_EV are entered best-EV-first until
+        the Account refuses (budget, trade count) or cash runs out."""
         self.account.daily_reset(self.clock())
 
         self._apply_mode_request()
@@ -608,20 +531,14 @@ class SequentialTradingPipeline:
         if account.drawdown_paused:
             return  # circuit breaker: skip new-entry scanning/execution below
 
-        stage1 = await self._stage_hunt()
-        if not stage1:
-            return
-
-        market, hunter = stage1
-        candidate = self._stage_evaluate_ev(market, hunter)
-        if candidate is None:
-            return
-
-        approved_bet, risk_context = self._stage_risk_and_budget(candidate)
-        if approved_bet <= 0.0 or risk_context is None:
-            return
-
-        self._stage_execute(candidate, approved_bet, risk_context)
+        found = await self._stage_hunt()
+        evaluated = [self._stage_evaluate_ev(market, hunter) for market, hunter in found]
+        for candidate in self._stage_rank([c for c in evaluated if c is not None]):
+            approved_bet, risk_context = self._stage_risk_and_budget(candidate)
+            if approved_bet > 0.0 and risk_context is not None:
+                self._stage_execute(candidate, approved_bet, risk_context)
+            if self._entries_exhausted():
+                break
 
 
 def _parse_utc(stamp: str) -> Optional[datetime]:

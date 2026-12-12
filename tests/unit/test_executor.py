@@ -14,8 +14,6 @@ def _dry_config(**overrides):
         # pin the crypto strategy's cap to max_daily_trades here so the
         # executor's (crypto) entries below, whose daily caps the Account
         # enforces per strategy, see one ceiling.
-        crypto_max_daily_trades=10,
-        bankroll_usd=1000.0,
         daily_limit_usd=15.0,
         max_bet_size_usd=3.0,
         private_key="",
@@ -48,7 +46,7 @@ def _valid_market():
         strike_price=100_000.0,
         question="Will BTC exceed $100,000?",
         market_name="BTC test market",
-        initial_price=0.50,
+        initial_price=0.50, best_bid=0.50, best_ask=0.50,
         volume=500_000.0,
         no_market_id="tok1_no",
     )
@@ -66,7 +64,7 @@ def test_no_name_error_on_auto_trade_log():
         market=market,
         fair_value=0.75,
         ev=0.50,
-        current_poly_price=0.50,
+        entry_price=0.50,
         bet_amount_usd=2.0,
         side="YES",
         log_func=lambda level, *a, **kw: log_calls.append(level),
@@ -88,7 +86,7 @@ def test_ev_at_threshold_is_allowed():
         market=market,
         fair_value=0.65,
         ev=0.30,  # exactly at threshold
-        current_poly_price=0.50,
+        entry_price=0.50,
         bet_amount_usd=2.0,
         side="YES",
         log_func=lambda *a, **kw: None,
@@ -104,7 +102,7 @@ def test_ev_below_threshold_is_rejected():
         market=market,
         fair_value=0.60,
         ev=0.29,
-        current_poly_price=0.50,
+        entry_price=0.50,
         bet_amount_usd=2.0,
         side="YES",
         log_func=lambda *a, **kw: None,
@@ -123,7 +121,7 @@ def test_price_below_floor_rejected():
         market=market,
         fair_value=0.50,
         ev=0.50,
-        current_poly_price=0.20,  # below PRICE_FLOOR=0.30
+        entry_price=0.20,  # below PRICE_FLOOR=0.30
         bet_amount_usd=2.0,
         side="YES",
         log_func=lambda level, *a, **kw: log_calls.append(level),
@@ -141,7 +139,7 @@ def test_price_above_ceiling_rejected():
         market=market,
         fair_value=0.90,
         ev=0.50,
-        current_poly_price=0.90,  # above PRICE_CEILING=0.80
+        entry_price=0.90,  # above PRICE_CEILING=0.80
         bet_amount_usd=2.0,
         side="YES",
         log_func=lambda level, *a, **kw: log_calls.append(level),
@@ -150,18 +148,18 @@ def test_price_above_ceiling_rejected():
     assert "EXECUTION" in log_calls
 
 
-def test_no_side_flips_price_to_complement():
-    """For a NO trade, execution_price = 1 - price_yes."""
+def test_no_side_below_floor_rejected():
+    """A NO entry is bounded on its own Executable price."""
     executor = _make_executor()
     market = _valid_market()
 
     log_calls = []
-    # price_yes=0.82 → execution_price_no = 1-0.82 = 0.18 < PRICE_FLOOR → rejected
+    # NO at 0.18 < PRICE_FLOOR → rejected
     result = executor.evaluate_and_execute(
         market=market,
         fair_value=0.20,
         ev=0.50,
-        current_poly_price=0.82,
+        entry_price=0.18,
         bet_amount_usd=2.0,
         side="NO",
         log_func=lambda level, *a, **kw: log_calls.append(level),
@@ -175,12 +173,12 @@ def test_no_side_uses_no_token_id():
     market = _valid_market()  # has no_market_id="tok1_no"
 
     log_calls = []
-    # price_yes=0.50 → execution_price_no=0.50 (in bounds)
+    # NO at 0.50 (in bounds)
     executor.evaluate_and_execute(
         market=market,
         fair_value=0.40,
         ev=0.50,
-        current_poly_price=0.50,
+        entry_price=0.50,
         bet_amount_usd=2.0,
         side="NO",
         log_func=lambda level, asset, token, *a, **kw: log_calls.append((level, token)),
@@ -201,7 +199,7 @@ def test_dry_run_returns_true_and_logs():
         market=market,
         fair_value=0.75,
         ev=0.50,
-        current_poly_price=0.50,
+        entry_price=0.50,
         bet_amount_usd=2.0,
         side="YES",
         log_func=lambda level, *a, **kw: log_calls.append(level),
@@ -254,7 +252,7 @@ def _evaluate(executor, side="YES", price=0.50, bet=2.0, log_calls=None):
         market=_valid_market(),
         fair_value=0.75,
         ev=0.50,
-        current_poly_price=price,
+        entry_price=price,
         bet_amount_usd=bet,
         side=side,
         log_func=lambda level, *a, **kw: sink.append(level),
@@ -278,7 +276,7 @@ def test_dry_run_no_buy_trades_the_no_token_through_the_venue():
     log_rows = []
 
     result = executor.evaluate_and_execute(
-        market=_valid_market(), fair_value=0.30, ev=0.50, current_poly_price=0.40,
+        market=_valid_market(), fair_value=0.30, ev=0.50, entry_price=0.60,
         bet_amount_usd=3.0, side="NO",
         log_func=lambda level, asset, token, payload: log_rows.append((level, token, payload)),
     )
@@ -370,11 +368,11 @@ def _live_executor(filled_by_token: dict):
 
 
 def test_live_buy_posts_the_order_and_logs_live_trade_under_the_market_asset_type():
-    executor, client = _live_executor({})
+    executor, client = _live_executor({"tok1_no": 5.0})
     rows = []
 
     result = executor.evaluate_and_execute(
-        market=_valid_market(), fair_value=0.30, ev=0.50, current_poly_price=0.40,
+        market=_valid_market(), fair_value=0.30, ev=0.50, entry_price=0.60,
         bet_amount_usd=3.0, side="NO",
         log_func=lambda level, asset, token, payload: rows.append((level, asset, token)),
     )
@@ -402,36 +400,30 @@ def test_live_sell_posts_a_sell_at_the_given_price():
     assert rows == ["SELL"]
 
 
-# ── An entry reports what was ordered: the Ledger records exactly that ───────
+# ── An entry reports what filled: the Ledger records exactly that ────────────
 
-def test_an_entry_reports_the_token_side_price_and_shares_ordered():
-    from trading.executor import PlacedEntry
+def test_an_entry_reports_the_token_side_price_and_shares_filled():
     executor = _make_executor(venue=_listed_venue(yes_price=0.40))
 
-    entry = _evaluate(executor, side="NO", price=0.40, bet=3.0)
+    entry = _evaluate(executor, side="NO", price=0.60, bet=3.0)
 
-    assert entry == PlacedEntry(token_id="tok1_no", side="NO", price=pytest.approx(0.60), shares=5.0)
+    assert (entry.token_id, entry.side) == ("tok1_no", "NO")
+    assert (entry.price, entry.shares) == (pytest.approx(0.60), pytest.approx(5.0))
 
 
-def test_a_live_entry_reports_its_resting_order_id():
-    """A live entry rests on the book; its order id is what lets the engine
-    cancel it and check its fill later."""
-    from trading.executor import TradeExecutor
-    from tests.unit.test_clob_venue import StubClobClient
-    from trading.clob_venue import ClobVenue
-    client = StubClobClient(order_response={"orderID": "o-77"})
-    executor = TradeExecutor(_dry_config(trading_mode="live_run"),
-                             venue=ClobVenue(client=client, proxy_address="0xabc", http_get=None))
+@pytest.mark.parametrize("matched, shares", [(5.0, 5.0), (2.0, 2.0)])  # full, partial
+def test_a_live_entry_reports_the_shares_the_clob_matched(matched, shares):
+    executor, _ = _live_executor({"tok1": matched})
 
     entry = _evaluate(executor, side="YES", price=0.40, bet=2.0)
 
-    assert entry.order_id == "o-77"
+    assert entry.shares == pytest.approx(shares)
 
 
-def test_an_entry_that_filled_at_once_has_no_order_to_follow():
-    executor = _make_executor(venue=_listed_venue(yes_price=0.40))
+def test_a_live_entry_that_matched_nothing_reports_nothing():
+    executor, _ = _live_executor({"tok1": 0.0})
 
-    assert _evaluate(executor, price=0.40).order_id is None
+    assert _evaluate(executor, side="YES", price=0.40, bet=2.0) is None
 
 
 def test_a_refused_entry_reports_nothing():
@@ -459,7 +451,7 @@ def test_every_market_field_reaches_the_venue():
                      fee_schedule=FeeSchedule(0.05))
 
     _make_executor(venue=venue).evaluate_and_execute(
-        market=market, fair_value=0.75, ev=0.50, current_poly_price=0.50,
+        market=market, fair_value=0.75, ev=0.50, entry_price=0.50,
         bet_amount_usd=2.0, side="YES", log_func=lambda *a, **kw: None,
     )
 

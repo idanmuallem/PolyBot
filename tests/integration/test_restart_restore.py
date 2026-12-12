@@ -26,7 +26,7 @@ def test_state_after_restart_matches_state_before(tmp_path):
     ledger = Ledger(db)
     ledger.record_entry(token_id="no1", condition_id="c1", side="NO", shares=25.0, price=0.40,
                         venue="paper", strategy="crypto", pre_prob=0.3, post_prob=0.35,
-                        wang_edge=0.08, at=f"{today} 09:00:00")
+                        edge=0.08, at=f"{today} 09:00:00")
     ledger.record_entry(token_id="legA", condition_id="c2", side="YES", shares=10.0, price=0.30,
                         venue="paper", strategy="arbitrage",
                         at=f"{today} 10:00:00")

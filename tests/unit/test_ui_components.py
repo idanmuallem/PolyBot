@@ -133,10 +133,9 @@ def test_render_positions_has_exactly_the_redesigned_columns():
     df = _render_positions_captured(positions, {"tok1": "Will Bitcoin Reach $85,000?"})
 
     assert list(df.columns) == ["Market", "Side", "Invested", "Entry Price", "Current Price", "P&L"]
-    # No token_id/market_id/wang-edge leakage into the display.
+    # No token_id/market_id leakage into the display.
     assert "token_id" not in df.columns
     assert "market_id" not in df.columns
-    assert "Wang Edge (entry)" not in df.columns
 
 
 def test_render_positions_uses_market_name_from_ledger_names():

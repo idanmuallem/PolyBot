@@ -40,7 +40,6 @@ def dry_run_config():
     return TradingConfig(
         trading_mode="dry_run",
         min_ev=0.30,
-        bankroll_usd=1000.0,
         daily_limit_usd=15.0,
         max_bet_size_usd=3.0,
         min_trading_balance=5.0,
@@ -67,7 +66,7 @@ def sample_market():
         strike_price=100_000.0,
         question="Will BTC exceed $100,000 by end of month?",
         market_name="Bitcoin — Will BTC exceed $100,000?",
-        initial_price=0.50,
+        initial_price=0.50, best_bid=0.50, best_ask=0.50,
         volume=500_000.0,
         expiry_date="2026-12-31",
         no_market_id="tok_btc_no",

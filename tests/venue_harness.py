@@ -5,6 +5,8 @@ scenario, whatever venue is under test:
 
     list_market(ref, yes_price)       -- make a binary market tradeable
     set_price(ref, side, price)       -- move one side's price
+    set_bid(ref, side, bid)           -- one side's best bid apart from its price (None: no bid)
+    limit_depth(ref, side, shares)    -- only this many shares are there to be taken
     close_market(ref, winning_side)   -- close the market with a winner
     fail_position_reads()             -- positions can't be read (an outage)
     restore_position_reads()          -- ... until this
@@ -17,7 +19,7 @@ ledger in a temp dir with no network access.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, Tuple
+from typing import Dict, Optional, Tuple
 
 from trading.venue import MarketRef, SellFill, normalize_side
 
@@ -35,6 +37,8 @@ class PmTraderMarketStub:
         # key (slug or condition_id) -> market record
         self._markets: Dict[str, dict] = {}
         self._token_prices: Dict[str, float] = {}
+        self._bids: Dict[str, Optional[float]] = {}  # token -> best bid, where not its price
+        self._depth: Dict[str, float] = {}           # token -> shares per side, where limited
 
     # -- harness controls ----------------------------------------------------
 
@@ -56,6 +60,18 @@ class PmTraderMarketStub:
         record = self._record(ref)
         token = record["no_token"] if normalize_side(side) == "NO" else record["yes_token"]
         self._token_prices[token] = float(price)
+
+    def set_bid(self, ref: MarketRef, side: str, bid) -> None:
+        """One side's best bid, apart from its price (None: no bids)."""
+        record = self._record(ref)
+        token = record["no_token"] if normalize_side(side) == "NO" else record["yes_token"]
+        self._bids[token] = None if bid is None else float(bid)
+
+    def limit_depth(self, ref: MarketRef, side: str, shares: float) -> None:
+        """Only *shares* are on offer, and bid for, on that side's book."""
+        record = self._record(ref)
+        token = record["no_token"] if normalize_side(side) == "NO" else record["yes_token"]
+        self._depth[token] = float(shares)
 
     def close_market(self, ref: MarketRef, winning_side: str) -> None:
         record = self._record(ref)
@@ -108,8 +124,11 @@ class PmTraderMarketStub:
         price = self._token_prices.get(token_id)
         if price is None:
             return OrderBook()
-        level = OrderBookLevel(price=price, size=_BOOK_DEPTH)
-        return OrderBook(bids=[OrderBookLevel(price=price, size=_BOOK_DEPTH)], asks=[level])
+        depth = self._depth.get(token_id, _BOOK_DEPTH)
+        level = OrderBookLevel(price=price, size=depth)
+        bid = self._bids.get(token_id, price)
+        bids = [] if bid is None else [OrderBookLevel(price=bid, size=depth)]
+        return OrderBook(bids=bids, asks=[level])
 
     def get_midpoint(self, token_id: str) -> float:
         return float(self._token_prices.get(token_id, 0.0))
@@ -132,10 +151,9 @@ def make_paper_venue(data_dir: Path, starting_balance: float) -> Tuple[object, P
 
 
 def open_book_venue(cash: float = 1000.0):
-    """A FakeVenue where every order finds liquidity: a market buy fills at
-    the caller's price and a limit order at its limit price, for any
-    market, as if each were listed there. For tests about what the engine
-    does around a fill, not about the fill itself."""
+    """A FakeVenue where every buy finds liquidity: it fills at the
+    caller's price for any market, as if each were listed there. For tests
+    about what the engine does around a fill, not about the fill itself."""
     from trading.fake_venue import FakeVenue
 
     class OpenBookVenue(FakeVenue):
@@ -143,9 +161,5 @@ def open_book_venue(cash: float = 1000.0):
             if price and market.token_for(side) not in self._prices:
                 self.set_price(market, side, price)
             return super().buy(market, side, usd, price=price, log_func=log_func)
-
-        def place_limit_buy(self, market, side, usd, limit_price, shares=None, log_func=None):
-            self.set_price(market, side, limit_price)
-            return super().place_limit_buy(market, side, usd, limit_price, shares=shares, log_func=log_func)
 
     return OpenBookVenue(cash=cash)

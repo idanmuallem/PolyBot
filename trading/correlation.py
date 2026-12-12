@@ -30,7 +30,7 @@ class CorrelationTracker:
 
     Config is injected through the constructor (WalletContext pattern), even
     though this first version doesn't need much from it yet — keeps the
-    constructor shape consistent with PricingEngine/CCXTDataClient/strategies
+    constructor shape consistent with CCXTDataClient/strategies
     for whenever this grows into a real price-history tracker.
     """
 

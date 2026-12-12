@@ -65,7 +65,7 @@ def build_wallet_runtime(ctx: WalletContext) -> None:
     ctx.ledger = Ledger(ctx.db_path)
     venue, standby_venue = _build_venues(ctx)
     ctx.venues = {v.name: v for v in (venue, standby_venue) if v is not None}
-    ctx.executor = TradeExecutor(config=ctx.config, venue=venue, ledger=ctx.ledger)
+    ctx.executor = TradeExecutor(config=ctx.config, venue=venue)
     ctx.scanner = PolymarketScannerHunter(
         bridge=ctx.bridge,
         executor=ctx.executor,
