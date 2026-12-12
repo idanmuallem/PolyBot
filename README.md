@@ -31,13 +31,13 @@ A fully automated trading bot that hunts [Polymarket](https://polymarket.com) pr
 
 ## Overview
 
-PolyBot scans Polymarket's prediction markets for mispriced contracts using real-world reference data (crypto spot prices today; macroeconomic indicators as a minimal second topic). When it finds a market where the on-chain price diverges from its fair-value estimate by more than the configured EV threshold, it enters a position — subject to daily budget limits, bankroll controls, and take-profit/stop-loss guards.
+PolyBot scans Polymarket's prediction markets for mispriced contracts using real-world reference data (crypto spot prices today; macroeconomic indicators as a minimal second topic). When it finds a market where the on-chain price diverges from its fair-value estimate by more than the configured EV threshold, it enters a position — subject to one daily budget and take-profit/stop-loss guards.
 
 **Key capabilities:**
 
 - Market discovery for crypto, with a minimal macro (economy) topic showing how to add more
 - Domain-specific fair-value models (Black-Scholes / first-passage for crypto, normal-distribution for economy)
-- Kelly-criterion-based position sizing with hard budget caps
+- A flat Stake per entry (`MAX_BET_SIZE_USD`) under one daily budget
 - Dry-run (virtual balance) and live-trading modes via a single `TRADING_MODE` switch
 - Real-time dashboard with equity curve, open positions, and EV distribution
 - Docker-based deployment to AWS EC2 via GitHub Actions CI/CD
@@ -170,7 +170,6 @@ PolyBot/
 │   ├── ledger_backfill.py      # Backfills the ledger from venue history
 │   ├── sell_orders.py          # Fill-and-kill sell pricing
 │   ├── risk_manager.py         # PortfolioManager: take-profit, stop-loss
-│   ├── kelly.py                # Kelly sizing
 │   └── correlation.py          # Correlation between open positions
 ├── store/                      # trades.db access shared by engine and dashboard
 │   ├── writer.py               # Schema init and engine writes
@@ -206,7 +205,7 @@ Each hunter queries the Polymarket Gamma API for open markets matching its asset
 **Adding a topic** takes two small classes and one registry line; `EconomyHunter` and `EconomyBrain` (about 260 lines together with `FredClient`) are the worked example:
 
 1. A hunter in `hunters/` subclassing `BasePolymarketHunter`: `get_topic_type()`, `get_anchor_value()`, `get_live_truth()`, `extract_strike()`, `get_search_aliases()`.
-2. A brain in `brains/` subclassing `BaseBrain`: implement `_calculate_probability()`; entry calibration, EV and Kelly sizing come from the base class.
+2. A brain in `brains/` subclassing `BaseBrain`: implement `_calculate_probability()`; entry calibration and EV come from the base class.
 3. One branch in `get_brain_for_asset_type()` (`brains/__init__.py`), then pass the hunter via `PolymarketScannerHunter(hunters=[...])`.
 
 A separate, model-free path runs alongside the hunters: **strategies** (`trading/strategies/`) scan for arithmetic mispricings directly in market prices — no anchor value or brain involved. `EventSumStrategy` looks for multi-outcome events whose YES prices don't sum to $1.00.
@@ -226,7 +225,7 @@ Design history: this is the third entry-side design, and each change fixed a con
 
 The default `ENTRY_K=0.4` is a **conservative, market-leaning starting value**, not a fitted one: two analyses (a historical backtest and `scripts/trade_rate_check.py`) found the brain's divergence from the market carries no usable signal yet in the traded range, so the model should only lightly influence price until forward dry-run data (`scripts/forward_calibration.py`) earns more trust. Raise it toward 1.0 only on that evidence.
 
-`ENTRY_K=1.0` reproduces the brain's raw probability exactly (`PRICING_MODE=legacy` does the same at the pipeline level, for A/B comparison). `MODEL_WEIGHT` is **deprecated** — it is subsumed by `ENTRY_K` and no longer affects pricing; `from_env()` warns if it is still set.
+`ENTRY_K=1.0` reproduces the brain's raw probability exactly.
 
 ### 3. Trade Decision
 
@@ -237,7 +236,7 @@ The pipeline filters markets through several gates before executing:
 3. Daily spend must be below `DAILY_LIMIT_USD`
 4. Available balance must exceed `MIN_TRADING_BALANCE`
 5. New entries are paused while the wallet is in drawdown circuit-breaker pause (see below)
-6. Position size is Kelly-criterion-scaled (`KELLY_FRACTION`, default quarter-Kelly), discounted by correlation exposure to already-open positions, and capped at `MAX_BET_SIZE_USD`
+6. Every entry spends the same Stake (`MAX_BET_SIZE_USD`), capped only by what is left of the day's budget (`DAILY_LIMIT_USD`, `MAX_DAILY_TRADES`) and by cash
 
 ### 4. Position Management
 
@@ -326,7 +325,6 @@ TRADING_MODE=dry_run
 MIN_EV=0.20
 DAILY_LIMIT_USD=5.0
 MAX_BET_SIZE_USD=3.0
-BANKROLL_USD=1000.0
 MIN_TRADING_BALANCE=5.0
 
 # Position exit thresholds
@@ -341,12 +339,9 @@ MAX_TTE_DAYS=180
 # Entry-side calibration (see BaseBrain.evaluate() in brains/base.py):
 # market-anchored blend (ENTRY_K), applied to every brain's raw
 # probability before EV is computed.
-PRICING_MODE=wang            # "wang" or "legacy" (legacy = brain's raw probability, no calibration)
 ENTRY_K=0.4                  # trust dial [0,1]; 0 = market only, 1 = brain only. Conservative default, not fitted
-# MODEL_WEIGHT is deprecated (subsumed by ENTRY_K); remove it from your .env
 
 # Risk management
-KELLY_FRACTION=0.25           # quarter-Kelly
 MAX_DRAWDOWN_PCT=0.20         # pause new entries past this equity drawdown
 
 # External API key (optional — only for the economy example hunter)
@@ -553,7 +548,6 @@ Required GitHub secrets: `AWS_ROLE_ARN`, ECR repository URL, EC2 instance ID.
 | `MAX_TTE_DAYS` | `180` | Maximum time-to-expiry in days |
 | `DAILY_LIMIT_USD` | `5.0` | Maximum USD to spend per day |
 | `MAX_BET_SIZE_USD` | `3.0` | Maximum single trade size in USD |
-| `BANKROLL_USD` | `1000.0` | Total bankroll for Kelly sizing |
 | `MIN_TRADING_BALANCE` | `5.0` | Minimum wallet balance to allow new trades |
 | `TAKE_PROFIT_PCT` | `0.20` | Close position at +20% PnL |
 | `STOP_LOSS_PCT` | `-0.50` | Close position at -50% PnL |
@@ -561,11 +555,6 @@ Required GitHub secrets: `AWS_ROLE_ARN`, ECR repository URL, EC2 instance ID.
 | `ENGINE_LOOP_DELAY` | `2.0` | Seconds between scan cycles |
 | `TRADES_DB_PATH` | `/app/trades.db` | SQLite database path (single-wallet mode). Also derives the paper trading data directory as `<parent of this path>/paper_trading` (e.g. `/app/paper_trading`) — must line up with whatever host directory is volume-mounted to that container path, or paper positions/balance/token map won't survive a redeploy |
 | `WALLET_CONFIG_PATH` | — | Path to a wallet `config.json`; if set, overrides `.env`-based config for that wallet |
-| `PRICING_MODE` | `wang` | `wang` (calibrated fair value) or `legacy` (brain's raw probability, no calibration) |
 | `ENTRY_K` | `0.4` | Entry-side trust dial (`BaseBrain.evaluate()`), `[0,1]`; `0` = defer to market, `1` = trust brain fully. Market-anchored interpolation; conservative default, not fitted |
-| `MODEL_WEIGHT` | _(deprecated)_ | Subsumed by `ENTRY_K` under the market-anchored design; no longer affects pricing. `from_env()` warns if set. |
-| `KELLY_FRACTION` | `0.25` | Fraction of full Kelly used for position sizing |
 | `MAX_DRAWDOWN_PCT` | `0.20` | Equity drop from peak that pauses new entries (exits still run) |
-| `CRYPTO_DAILY_LIMIT_USD` | `50.0` | Daily USD budget reserved for the crypto/model-driven strategy path |
-| `CRYPTO_MAX_DAILY_TRADES` | `50` | Daily trade-count cap for the crypto/model-driven strategy path |
 | `FRED_API_KEY` | — | Only takes effect if `EconomyHunter` is wired into `PolymarketScannerHunter`'s `hunters=` list — not active in the default deployment (see "Market Discovery" above) |

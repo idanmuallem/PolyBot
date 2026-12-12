@@ -26,7 +26,6 @@ def _make_components(cash=50.0, take_profit=0.20, stop_loss=-0.50):
         stop_loss_pct=stop_loss,
         min_hold_ev=-0.10,
         trading_mode="dry_run",
-        bankroll_usd=1000.0,
         daily_limit_usd=15.0,
     )
     executor = TradeExecutor(config=config, venue=venue)
@@ -110,7 +109,7 @@ def test_free_up_capital_stops_when_enough():
 def test_budget_spend_and_portfolio_manage_independent():
     pm, account, venue = _make_components(cash=100.0)
 
-    account.record_fill("crypto", 5.0)
+    account.record_fill(5.0)
     assert account.snapshot().spent_today == 5.0
     assert pm.bridge.spent_today == 5.0
 

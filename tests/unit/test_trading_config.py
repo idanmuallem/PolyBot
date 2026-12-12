@@ -1,4 +1,4 @@
-"""Tests for entry_k validation and the deprecated MODEL_WEIGHT env-var guard
+"""Tests for entry_k validation and the settings that are no longer read
 (see core/trading_config.py)."""
 import logging
 
@@ -10,7 +10,7 @@ from core.trading_config import TradingConfig
 @pytest.fixture(autouse=True)
 def _hermetic_env(monkeypatch):
     # from_env() calls load_dotenv("config/.env"), which would re-inject a
-    # developer's leftover MODEL_WEIGHT and flip the warning
+    # developer's leftover settings and flip the warning
     # assertions below. Each test sets exactly the env it needs.
     monkeypatch.setattr("core.trading_config.load_dotenv", lambda *a, **k: None)
     for key in ("ENTRY_K", "MODEL_WEIGHT"):
@@ -43,22 +43,49 @@ def test_entry_k_below_zero_is_clamped(caplog):
     assert "entry_k" in caplog.text.lower()
 
 
-# ── deprecated MODEL_WEIGHT env-var guard (from_env) ────────────────────────
+# ── one daily budget, flat stake (#83) ──────────────────────────────────────
 
-def test_from_env_warns_on_leftover_model_weight(monkeypatch, caplog):
-    # model_weight is subsumed by entry_k under the market-anchored design;
-    # a leftover MODEL_WEIGHT in the .env now has no effect and should warn.
-    monkeypatch.setenv("MODEL_WEIGHT", "0.40")
+_REMOVED_SETTINGS = {
+    "bankroll_usd": "BANKROLL_USD",
+    "kelly_fraction": "KELLY_FRACTION",
+    "crypto_daily_limit_usd": "CRYPTO_DAILY_LIMIT_USD",
+    "crypto_max_daily_trades": "CRYPTO_MAX_DAILY_TRADES",
+    "pricing_mode": "PRICING_MODE",
+    "model_weight": "MODEL_WEIGHT",
+    "wang_base_lambda": "WANG_BASE_LAMBDA",
+    "wang_min_edge": "WANG_MIN_EDGE",
+}
+
+
+def test_default_config_logs_no_strategy_budget_warning(monkeypatch, tmp_path, caplog):
+    for env_name in _REMOVED_SETTINGS.values():
+        monkeypatch.delenv(env_name, raising=False)
+    path = tmp_path / "config.json"
+    path.write_text("{}")
     with caplog.at_level(logging.WARNING):
         TradingConfig.from_env()
-    assert "MODEL_WEIGHT" in caplog.text
+        TradingConfig.from_file(str(path))
+    assert caplog.text == ""
 
 
-def test_from_env_no_model_weight_no_warning(monkeypatch, caplog):
-    monkeypatch.delenv("MODEL_WEIGHT", raising=False)
-    with caplog.at_level(logging.WARNING):
-        TradingConfig.from_env()
-    assert "MODEL_WEIGHT" not in caplog.text
+def test_removed_sizing_and_budget_settings_are_not_read(monkeypatch, tmp_path):
+    """Kelly sizing, the per-strategy limits, pricing_mode and model_weight
+    are gone: an env or config.json that still sets them loads, and the
+    values go nowhere."""
+    for env_name in _REMOVED_SETTINGS.values():
+        monkeypatch.setenv(env_name, "1")
+    from_env = TradingConfig.from_env()
+
+    path = tmp_path / "config.json"
+    path.write_text('{"bankroll_usd": 1, "kelly_fraction": 1, "crypto_daily_limit_usd": 1, '
+                    '"crypto_max_daily_trades": 1, "pricing_mode": "legacy", '
+                    '"model_weight": 1, "max_bet_size_usd": 7}')
+    from_file = TradingConfig.from_file(str(path))
+
+    for name in _REMOVED_SETTINGS:
+        assert not hasattr(from_env, name)
+        assert not hasattr(from_file, name)
+    assert from_file.max_bet_size_usd == 7.0
 
 
 def test_leftover_arbitrage_settings_are_ignored(monkeypatch, tmp_path):

@@ -14,8 +14,6 @@ def _dry_config(**overrides):
         # pin the crypto strategy's cap to max_daily_trades here so the
         # executor's (crypto) entries below, whose daily caps the Account
         # enforces per strategy, see one ceiling.
-        crypto_max_daily_trades=10,
-        bankroll_usd=1000.0,
         daily_limit_usd=15.0,
         max_bet_size_usd=3.0,
         private_key="",

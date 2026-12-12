@@ -81,7 +81,7 @@ def make_tick_pipeline(
     sw.init_db(db_path)
     config = config or TradingConfig(
         trading_mode="dry_run" if active == "paper" else "live_run",
-        min_ev=0.30, bankroll_usd=1000.0, daily_limit_usd=15.0, max_bet_size_usd=3.0,
+        min_ev=0.30, daily_limit_usd=15.0, max_bet_size_usd=3.0,
         max_daily_trades=10, min_trading_balance=1.0, loop_delay_seconds=0.01,
     )
     bridge = DataBridge()

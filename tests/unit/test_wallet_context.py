@@ -55,7 +55,7 @@ def test_config_from_file_matches_expected_values(tmp_path):
         "min_ev": 0.35,
         "daily_limit_usd": 20.0,
         "max_bet_size_usd": 4.0,
-        "bankroll_usd": 2000.0,
+        "paper_balance_usd": 2000.0,
         "min_trading_balance": 5.0,
         "take_profit_pct": 0.25,
         "stop_loss_pct": -0.4,
@@ -75,7 +75,7 @@ def test_config_from_file_matches_expected_values(tmp_path):
     )
 
     assert ctx.config.min_ev == 0.35
-    assert ctx.config.bankroll_usd == 2000.0
+    assert ctx.config.paper_balance_usd == 2000.0
     assert ctx.config.max_daily_trades == 12
     assert ctx.config.private_key == "0xabc"
     assert ctx.config.proxy_address == "0xdef"
@@ -85,8 +85,8 @@ def test_config_from_file_matches_expected_values(tmp_path):
 def test_two_contexts_loaded_from_different_files_keep_independent_config(tmp_path):
     config_a_path = tmp_path / "alpha.json"
     config_b_path = tmp_path / "beta.json"
-    config_a_path.write_text(json.dumps({"min_ev": 0.10, "bankroll_usd": 500.0}), encoding="utf-8")
-    config_b_path.write_text(json.dumps({"min_ev": 0.60, "bankroll_usd": 5000.0}), encoding="utf-8")
+    config_a_path.write_text(json.dumps({"min_ev": 0.10, "max_bet_size_usd": 5.0}), encoding="utf-8")
+    config_b_path.write_text(json.dumps({"min_ev": 0.60, "max_bet_size_usd": 50.0}), encoding="utf-8")
 
     ctx_a = WalletContext(
         wallet_id="wallet_alpha",
@@ -103,8 +103,8 @@ def test_two_contexts_loaded_from_different_files_keep_independent_config(tmp_pa
 
     assert ctx_a.config.min_ev == 0.10
     assert ctx_b.config.min_ev == 0.60
-    assert ctx_a.config.bankroll_usd == 500.0
-    assert ctx_b.config.bankroll_usd == 5000.0
+    assert ctx_a.config.max_bet_size_usd == 5.0
+    assert ctx_b.config.max_bet_size_usd == 50.0
 
 
 # ── Default status ────────────────────────────────────────────────────────────

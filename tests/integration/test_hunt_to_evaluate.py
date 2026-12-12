@@ -81,7 +81,6 @@ def test_hunt_result_feeds_brain_evaluate():
 
     assert 0.0 <= signal.post_prob <= 1.0
     assert isinstance(signal.expected_value, float)
-    assert isinstance(signal.kelly_size, float)
 
 
 # ── Asset mismatch guard ──────────────────────────────────────────────────────

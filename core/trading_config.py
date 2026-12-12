@@ -22,8 +22,7 @@ DEFAULT_DAILY_LIMIT_USD = 15.0
 # This is the third entry-side design. It replaced (1) a probit-shift
 # transform (crossover bug) and (2) a shrink-toward-0.5 step + separate
 # model_weight blend, which manufactured a spurious YES edge on cheap markets
-# even on brain/market agreement. entry_k
-# now subsumes the old model_weight.
+# even on brain/market agreement. entry_k subsumed the old model_weight.
 #
 # Default (0.4) is a CONSERVATIVE, MARKET-LEANING starting value, not a fitted
 # calibration. Two independent analyses (historical backtest: r=-0.103,
@@ -34,11 +33,6 @@ DEFAULT_DAILY_LIMIT_USD = 15.0
 # scripts/forward_calibration.py, shows divergence predicts outcomes. Raise
 # entry_k toward 1.0 only when that evidence appears.
 DEFAULT_ENTRY_K = 0.4                # trust dial [0,1]; 0 = market only, 1 = brain only
-# DEPRECATED: model_weight is subsumed by entry_k (the market-anchored
-# interpolation is itself the market blend). Retained only so a deployed .env
-# setting MODEL_WEIGHT doesn't error; it no longer affects pricing. from_env()
-# warns if it is set. Remove after the next deploy renames the .env.
-DEFAULT_MODEL_WEIGHT = 0.40          # deprecated, unused by the entry path
 
 
 def _env_bool(name: str, default: str) -> bool:
@@ -77,13 +71,12 @@ class TradingConfig:
     min_tte_minutes: int = 60
     max_tte_days: int = 180
 
+    # The one daily budget (see trading/account.py): every entry spends the
+    # Stake (max_bet_size_usd), capped at what is left of daily_limit_usd,
+    # and at most max_daily_trades entries happen per UTC day.
     daily_limit_usd: float = DEFAULT_DAILY_LIMIT_USD
     max_bet_size_usd: float = DEFAULT_MAX_BET_SIZE_USD
 
-    crypto_daily_limit_usd: float = 50.0
-    crypto_max_daily_trades: int = 50
-
-    bankroll_usd: float = 1000.0
     min_trading_balance: float = 5.0
     trading_mode: str = "dry_run"
     paper_balance_usd: float = 1000.0
@@ -102,19 +95,11 @@ class TradingConfig:
     # injection (see hunters/economy.py), never os.getenv().
     fred_api_key: str = ""
 
-    # Entry pricing mode (see trading/decision_pipeline.py). "legacy" trusts
-    # the brain's raw probability fully (entry_k=1), for comparison.
-    pricing_mode: str = "wang"  # "wang" or "legacy"
-
     # Entry-side trust dial consumed by BaseBrain.evaluate() (see
-    # DEFAULT_ENTRY_K above). model_weight is DEPRECATED (subsumed by entry_k)
-    # and kept only for .env backward compatibility; it no longer affects
-    # pricing.
+    # DEFAULT_ENTRY_K above).
     entry_k: float = DEFAULT_ENTRY_K
-    model_weight: float = DEFAULT_MODEL_WEIGHT  # deprecated, unused
 
-    # Risk management (see trading/account.py, trading/kelly.py, trading/risk_manager.py).
-    kelly_fraction: float = 0.25  # quarter-Kelly — full Kelly is optimal in expectation but has extreme variance
+    # Risk management (see trading/account.py, trading/risk_manager.py).
     max_drawdown_pct: float = 0.20  # equity drop from peak that pauses new entries (position exits still allowed)
 
     def __post_init__(self):
@@ -147,24 +132,6 @@ class TradingConfig:
     def is_live_run(self) -> bool:
         return self.trading_mode == "live_run"
 
-    def _warn_if_strategy_budgets_exceed_ceiling(self) -> None:
-        """Per-strategy budgets are independent allocations, not a hard sum
-        constraint — but if they add up to more than the global ceiling,
-        that's very likely a misconfiguration, so warn (don't crash)."""
-        if self.crypto_daily_limit_usd > self.daily_limit_usd:
-            logging.warning(
-                "Per-strategy daily limit (crypto=$%.2f) exceeds the global "
-                "DAILY_LIMIT_USD ceiling ($%.2f)",
-                self.crypto_daily_limit_usd, self.daily_limit_usd,
-            )
-
-        if self.crypto_max_daily_trades > self.max_daily_trades:
-            logging.warning(
-                "Per-strategy max daily trades (crypto=%d) exceeds the "
-                "global MAX_DAILY_TRADES ceiling (%d)",
-                self.crypto_max_daily_trades, self.max_daily_trades,
-            )
-
     @classmethod
     def from_env(cls) -> "TradingConfig":
         # Load local .env values when running outside Docker/AWS. This is a
@@ -172,24 +139,12 @@ class TradingConfig:
         # process-env config — not on import of this module.
         load_dotenv("config/.env")
 
-        # MODEL_WEIGHT is deprecated: entry_k subsumes it under the
-        # market-anchored design (see brains/pricing_engine.py). Warn if a
-        # deployment still sets it, since it now has no effect on pricing.
-        if os.getenv("MODEL_WEIGHT") is not None:
-            logging.warning(
-                "MODEL_WEIGHT is set in the environment but is no longer used; "
-                "the entry-side market blend is now subsumed by ENTRY_K (the "
-                "market-anchored trust dial). This setting has no effect on "
-                "pricing; remove it from your .env."
-            )
-
-        cfg = cls(
+        return cls(
             min_ev=float(os.getenv("MIN_EV", str(DEFAULT_MIN_EV))),
             min_tte_minutes=int(os.getenv("MIN_TTE_MINUTES", "60")),
             max_tte_days=int(os.getenv("MAX_TTE_DAYS", "180")),
             daily_limit_usd=float(os.getenv("DAILY_LIMIT_USD", "15.0")),
             max_bet_size_usd=float(os.getenv("MAX_BET_SIZE_USD", "3.0")),
-            bankroll_usd=float(os.getenv("BANKROLL_USD", "1000.0")),
             min_trading_balance=float(os.getenv("MIN_TRADING_BALANCE", "5.0")),
             take_profit_pct=float(os.getenv("TAKE_PROFIT_PCT", "0.20")),
             stop_loss_pct=float(os.getenv("STOP_LOSS_PCT", "-0.50")),
@@ -202,16 +157,9 @@ class TradingConfig:
             proxy_address=_env_first("POLYMARKET_PROXY_ADDRESS", "POLY_ADDRESS"),
             signature_type=int(os.getenv("SIGNATURE_TYPE", "2")),
             fred_api_key=_env_first("FRED_API_KEY"),
-            pricing_mode=_env_first("PRICING_MODE", default="wang"),
             entry_k=float(os.getenv("ENTRY_K", str(DEFAULT_ENTRY_K))),
-            model_weight=float(os.getenv("MODEL_WEIGHT", str(DEFAULT_MODEL_WEIGHT))),
-            kelly_fraction=float(os.getenv("KELLY_FRACTION", "0.25")),
             max_drawdown_pct=float(os.getenv("MAX_DRAWDOWN_PCT", "0.20")),
-            crypto_daily_limit_usd=float(os.getenv("CRYPTO_DAILY_LIMIT_USD", "50.0")),
-            crypto_max_daily_trades=int(os.getenv("CRYPTO_MAX_DAILY_TRADES", "50")),
         )
-        cfg._warn_if_strategy_budgets_exceed_ceiling()
-        return cfg
 
     @classmethod
     def from_file(cls, path: str) -> "TradingConfig":
@@ -240,6 +188,4 @@ class TradingConfig:
             for name in field_types
             if name in data and data[name] is not None
         }
-        cfg = cls(**kwargs)
-        cfg._warn_if_strategy_budgets_exceed_ceiling()
-        return cfg
+        return cls(**kwargs)

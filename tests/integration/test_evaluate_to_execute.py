@@ -29,15 +29,14 @@ def _make_pipeline(config=None, balance=100.0, ledger=None):
     bridge.open_position_value = 0.0
 
     if config is None:
-        # pricing_mode="legacy": these tests exercise generic pipeline
-        # mechanics (side selection, risk gating, execution) using the
-        # brain's raw fair value directly — see the market-anchored pricing
-        # tests below.
+        # entry_k=1.0: these tests exercise generic pipeline mechanics
+        # (side selection, risk gating, execution) using the brain's raw
+        # fair value directly — see the market-anchored pricing tests below.
         config = TradingConfig(
-            trading_mode="dry_run", min_ev=0.30, bankroll_usd=1000.0,
+            trading_mode="dry_run", min_ev=0.30,
             daily_limit_usd=15.0, max_bet_size_usd=3.0,
             max_daily_trades=10, min_trading_balance=1.0,
-            pricing_mode="legacy",
+            entry_k=1.0,
         )
 
     ctx = WalletContext(wallet_id="test_wallet", config=config, bridge=bridge, db_path="test_wallet_trades.db")
@@ -309,10 +308,9 @@ def test_stage_execute_records_budget_on_success():
 
 def _anchored_pipeline(balance=100.0, min_ev=0.30):
     config = TradingConfig(
-        trading_mode="dry_run", min_ev=min_ev, bankroll_usd=1000.0,
+        trading_mode="dry_run", min_ev=min_ev,
         daily_limit_usd=15.0, max_bet_size_usd=3.0,
         max_daily_trades=10, min_trading_balance=1.0,
-        pricing_mode="wang",
     )
     return _make_pipeline(config=config, balance=balance)
 
@@ -328,7 +326,6 @@ def test_anchored_pricing_populates_pricing_fields():
         candidate = pipeline._stage_evaluate_ev(market, mock_hunter)
 
     assert candidate is not None
-    assert candidate.pricing_mode == "wang"
     assert candidate.pre_prob == pytest.approx(0.70)
     # post_prob is the market-anchored interpolation between market and brain,
     # not the raw probability (brain 0.70 diverges from market 0.30).
@@ -346,8 +343,8 @@ def test_anchored_pricing_populates_pricing_fields():
 
 
 @freeze_time("2026-06-02T00:00:00+00:00")
-def test_legacy_mode_trusts_the_brain_fully():
-    pipeline, bridge, _ = _make_pipeline()  # default _make_pipeline config is pricing_mode="legacy"
+def test_entry_k_one_trusts_the_brain_fully():
+    pipeline, bridge, _ = _make_pipeline()  # default _make_pipeline config has entry_k=1.0
     market = _market(price=0.40)
     mock_hunter = MagicMock()
     mock_hunter.get_live_truth.return_value = 97_000.0
@@ -356,7 +353,6 @@ def test_legacy_mode_trusts_the_brain_fully():
         candidate = pipeline._stage_evaluate_ev(market, mock_hunter)
 
     assert candidate is not None
-    assert candidate.pricing_mode == "legacy"
     assert candidate.pre_prob == pytest.approx(0.70)
     assert candidate.post_prob == pytest.approx(0.70)  # not anchored to the market
     assert candidate.entry_k == pytest.approx(1.0)
@@ -387,13 +383,12 @@ def test_track_log_includes_pricing_fields():
     track_calls = [c for c in captured if c[0] == "TRACK"]
     assert track_calls, "No TRACK entry found"
     payload = track_calls[0][1][2]
-    for key in ("pre_prob", "post_prob", "entry_k", "edge", "pricing_mode"):
+    for key in ("pre_prob", "post_prob", "entry_k", "edge"):
         assert key in payload, f"TRACK payload missing key: {key!r}"
-    assert payload["pricing_mode"] == "wang"
     assert payload["pre_prob"] == pytest.approx(0.85)
 
 
-# ── Phase 7: strategy_type / kelly_fraction_used / correlation_exposure ──────
+# ── Phase 7: strategy_type / correlation_exposure ────────────────────────────
 
 @freeze_time("2026-06-02T00:00:00+00:00")
 def test_model_driven_candidate_tagged_strategy_type_model():
@@ -407,26 +402,6 @@ def test_model_driven_candidate_tagged_strategy_type_model():
 
     assert candidate is not None
     assert candidate.strategy_type == "model"
-
-
-@freeze_time("2026-06-02T00:00:00+00:00")
-def test_candidate_kelly_fraction_used_matches_config():
-    config = TradingConfig(
-        trading_mode="dry_run", min_ev=0.30, bankroll_usd=1000.0,
-        daily_limit_usd=15.0, max_bet_size_usd=3.0,
-        max_daily_trades=10, min_trading_balance=1.0,
-        pricing_mode="wang", kelly_fraction=0.10,
-    )
-    pipeline, bridge, _ = _make_pipeline(config=config)
-    market = _market(price=0.30, expiry_days=10)
-    mock_hunter = MagicMock()
-    mock_hunter.get_live_truth.return_value = 97_000.0
-
-    with patch("brains.crypto.HybridCryptoBrain._calculate_probability", return_value=0.70):
-        candidate = pipeline._stage_evaluate_ev(market, mock_hunter)
-
-    assert candidate is not None
-    assert candidate.kelly_fraction_used == pytest.approx(0.10)
 
 
 @freeze_time("2026-06-02T00:00:00+00:00")
@@ -488,6 +463,6 @@ def test_analytics_fields_present_in_track_log():
     track_calls = [c for c in captured if c[0] == "TRACK"]
     assert track_calls, "No TRACK entry found"
     payload = track_calls[0][1][2]
-    for key in ("strategy_type", "kelly_fraction_used", "correlation_exposure"):
+    for key in ("strategy_type", "correlation_exposure"):
         assert key in payload, f"TRACK payload missing key: {key!r}"
     assert payload["strategy_type"] == "model"

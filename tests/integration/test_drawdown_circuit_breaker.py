@@ -34,7 +34,7 @@ def _make_pipeline(tmp_path, max_drawdown_pct=0.20):
     venue.buy(BTC, "YES", 50.0)
 
     config = TradingConfig(
-        trading_mode="dry_run", min_ev=0.30, bankroll_usd=1000.0,
+        trading_mode="dry_run", min_ev=0.30,
         daily_limit_usd=15.0, max_bet_size_usd=3.0,
         max_daily_trades=10, min_trading_balance=1.0,
         max_drawdown_pct=max_drawdown_pct,

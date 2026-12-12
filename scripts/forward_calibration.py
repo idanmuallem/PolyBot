@@ -1,37 +1,44 @@
-"""Forward calibration: join resolved dry-run trades back to their entry
-snapshots and re-run the divergence-vs-correctness analysis on FORWARD data.
+"""Forward calibration: score every dry-run entry against its market's final
+outcome and re-run the divergence-vs-correctness analysis on FORWARD data.
 
 This is the tool the whole dry-run exists to feed. Phase 1/3 could only use
 historical data that was 94% NO (far-OTM), which couldn't validate a distrust
-mechanism. As the live dry-run accumulates trades that resolve, this script
-reconstructs (brain_prob, market_prob, outcome) per resolved trade from what
-the pipeline logs, and reports whether the brain's divergence from the market
-predicts correctness - the question entry_k's value should eventually be set
-from.
+mechanism. As the dry-run accumulates entries whose markets resolve, this
+script reconstructs (brain_prob, market_prob, outcome) per entry and reports
+whether the brain's divergence from the market predicts correctness - the
+question entry_k's value should eventually be set from.
 
-How the data is joined (see trading/decision_pipeline.py and
-trading/paper_venue.py):
-  - Entry: a "TRACK" hunt_history row per executed trade, payload carrying
+How the data is joined (see trading/decision_pipeline.py and trading/ledger.py):
+  - Entry: a "TRACK" hunt_history row per executed entry, payload carrying
     pre_prob (brain raw), market_price_yes (market implied prob at entry),
-    post_prob, entry_k, model_used, spot, tte_days.
-  - Resolution: an "EXPIRED" hunt_history row per resolved position, payload
-    carrying side (YES/NO) and price (payout per share: 1.0 win / 0.0 loss).
-  - Each EXPIRED is matched to the most recent prior TRACK with the same
-    token_id. The market's binary outcome is derived from the EXPIRED side +
-    payout.
+    post_prob, entry_k (wang_lambda in older rows), model_used, spot, tte_days.
+  - Market: the entry's condition id, from the Ledger's positions row with
+    the same token_id.
+  - Outcome: the market's resolution, looked up on Gamma by condition id.
+    An entry counts whether or not its position was still held when the
+    market resolved (take-profit and stop-loss exits are scored too); one
+    whose market has not resolved yet is listed as pending.
+
+Realised P&L (all closes, from the Ledger) is reported as a separate number.
 
 Usage:
     python scripts/forward_calibration.py [path/to/trades.db]
 
-Read-only. Prints a clear message and exits cleanly when there are no
-resolved trades yet (the expected state early in a dry-run).
+Reads the DB and calls Gamma; writes nothing beyond the Ledger's idempotent
+schema check.
 """
 import ast
 import json
+import os
 import sqlite3
 import sys
 
 import numpy as np
+
+# Run as `python scripts/forward_calibration.py`: make the repo importable.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from trading.ledger import Ledger  # noqa: E402
 
 
 def _parse_payload(text) -> dict:
@@ -52,136 +59,191 @@ def _parse_payload(text) -> dict:
             return {}
 
 
-def _market_resolved_yes(side: str, payout_price: float) -> bool:
-    # payout_price is per-share: ~1.0 if the side we held won, ~0.0 if it lost.
-    side = str(side or "").upper()
-    won = payout_price >= 0.5
-    if side == "YES":
-        return won
-    if side == "NO":
-        return not won
-    return False  # unknown side - caller filters these out
-
-
-def load_resolved_trades(db_path: str):
+def load_entries(db_path: str) -> list[dict]:
+    """Every executed entry's snapshot (one TRACK row each), with its
+    market's condition id from the Ledger's positions table. Entries logged
+    before the forward-calibration fields existed are left out."""
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     try:
-        rows = conn.execute(
-            "SELECT timestamp, level, token_id, payload FROM hunt_history "
-            "WHERE level IN ('TRACK', 'EXPIRED') ORDER BY timestamp ASC, id ASC"
+        tracks = conn.execute(
+            "SELECT timestamp, token_id, payload FROM hunt_history "
+            "WHERE level = 'TRACK' ORDER BY timestamp ASC, id ASC"
         ).fetchall()
+        # A token belongs to exactly one market, so token -> condition id.
+        condition_by_token = {
+            r["token_id"]: r["condition_id"]
+            for r in conn.execute(
+                "SELECT token_id, condition_id FROM positions "
+                "WHERE condition_id IS NOT NULL AND condition_id != ''"
+            )
+        }
     finally:
         conn.close()
 
-    # Collect TRACK entries per token_id (chronological) and EXPIRED rows.
-    tracks_by_token: dict[str, list] = {}
-    expired = []
-    for r in rows:
+    entries = []
+    for r in tracks:
         payload = _parse_payload(r["payload"])
-        rec = {"timestamp": r["timestamp"], "token_id": r["token_id"], **payload}
-        if r["level"] == "TRACK":
-            tracks_by_token.setdefault(r["token_id"], []).append(rec)
-        else:
-            expired.append(rec)
-
-    joined = []
-    dropped_unmapped = 0
-    dropped_no_entry = 0
-    for e in expired:
-        token = str(e.get("token_id", ""))
-        if token.startswith("__unmapped__"):
-            dropped_unmapped += 1
-            continue
-        candidates = [
-            t for t in tracks_by_token.get(token, [])
-            if t["timestamp"] <= e["timestamp"]
-        ]
-        if not candidates:
-            dropped_no_entry += 1
-            continue
-        entry = candidates[-1]  # most recent TRACK before this resolution
-        pre = entry.get("pre_prob")
-        mkt = entry.get("market_price_yes")
+        pre = payload.get("pre_prob")
+        mkt = payload.get("market_price_yes")
         if pre is None or mkt is None:
-            # entries logged before the forward-calibration fields were added
-            dropped_no_entry += 1
             continue
-        joined.append({
-            "token_id": token,
+        entries.append({
+            "timestamp": r["timestamp"],
+            "token_id": r["token_id"],
+            "condition_id": condition_by_token.get(r["token_id"]),
+            "side": payload.get("side"),
             "pre_prob": float(pre),
             "market_prob": float(mkt),
-            "post_prob": float(entry.get("post_prob", np.nan)),
-            "entry_k": entry.get("entry_k"),
-            "model_used": entry.get("model_used"),
-            "spot": entry.get("spot"),
-            "tte_days": entry.get("tte_days"),
-            "outcome": 1.0 if _market_resolved_yes(e.get("side"), float(e.get("price", 0.0))) else 0.0,
+            "post_prob": float(payload.get("post_prob", np.nan)),
+            # Older rows carry entry_k under its former name, wang_lambda.
+            "entry_k": payload.get("entry_k", payload.get("wang_lambda")),
+            "model_used": payload.get("model_used"),
+            "spot": payload.get("spot"),
+            "tte_days": payload.get("tte_days"),
         })
-    return joined, dropped_unmapped, dropped_no_entry
+    return entries
 
 
-def analyze(joined):
-    n = len(joined)
-    pre = np.array([j["pre_prob"] for j in joined])
-    mkt = np.array([j["market_prob"] for j in joined])
-    out = np.array([j["outcome"] for j in joined])
-    n_yes = int(out.sum())
+GAMMA_MARKETS_URL = "https://gamma-api.polymarket.com/markets"
 
-    print(f"=== Forward calibration (n={n} resolved trades, {n_yes} YES / {n - n_yes} NO) ===\n")
 
-    def brier(p):
-        return float(np.mean((p - out) ** 2))
+def _requests_get_json(url, params):
+    import requests
+    resp = requests.get(url, params=params, timeout=15)
+    resp.raise_for_status()
+    return resp.json()
 
-    print(f"Brain raw  Brier = {brier(pre):.5f}")
-    print(f"Market     Brier = {brier(mkt):.5f}")
-    print(f"Brain mean signed error = {float(np.mean(pre - out)):+.5f}")
-    print(f"Market mean signed error = {float(np.mean(mkt - out)):+.5f}\n")
 
-    # The core question: when brain and market diverge, which is closer?
-    brain_closer = np.abs(pre - out) < np.abs(mkt - out)
-    print(f"Brain closer to outcome than market: {int(brain_closer.sum())}/{n} "
-          f"({100 * brain_closer.mean():.1f}%)")
+def gamma_outcome(condition_id: str, get_json=_requests_get_json):
+    """The market's final outcome on Gamma: 1.0 if YES won, 0.0 if NO won,
+    None while it is open, unknown or not settled to a winner.
 
-    bull = pre > mkt
-    bear = pre < mkt
-    for label, mask in (("brain > market (bullish tilt)", bull),
-                        ("brain < market (bearish tilt)", bear)):
-        m = int(mask.sum())
-        if m == 0:
-            print(f"  {label}: n=0")
+    A resolved market is closed with its winning outcome priced at 1."""
+    markets = get_json(GAMMA_MARKETS_URL, {"condition_ids": condition_id, "closed": "true"})
+    if not markets:
+        return None
+    market = markets[0]
+    if not market.get("closed"):
+        return None
+    try:
+        outcomes = [str(o).lower() for o in json.loads(market.get("outcomes") or "[]")]
+        prices = [float(p) for p in json.loads(market.get("outcomePrices") or "[]")]
+        yes_price = prices[outcomes.index("yes")]
+    except (ValueError, IndexError, TypeError):
+        return None
+    if yes_price >= 0.99:
+        return 1.0
+    if yes_price <= 0.01:
+        return 0.0
+    return None
+
+
+def score_entries(entries, lookup_outcome) -> dict:
+    """Join each entry to its market's final outcome.
+
+    lookup_outcome(condition_id) returns 1.0 (resolved YES), 0.0 (resolved
+    NO) or None (not resolved yet). An entry is scored whether or not its
+    position was still held at resolution; an unresolved one is pending; one
+    with no known condition id is unmatched and never looked up.
+    """
+    scored, pending, unmatched = [], [], []
+    for entry in entries:
+        if not entry.get("condition_id"):
+            unmatched.append(entry)
             continue
-        print(f"  {label}: n={m}  brain_closer={100 * brain_closer[mask].mean():.1f}%")
+        outcome = lookup_outcome(entry["condition_id"])
+        if outcome is None:
+            pending.append(entry)
+        else:
+            scored.append({**entry, "outcome": float(outcome)})
+    return {"scored": scored, "pending": pending, "unmatched": unmatched}
 
-    if n < 30:
-        print("\nNOTE: n < 30 - not enough resolved trades to draw any "
-              "conclusion yet. Keep the dry-run running.")
-    if n_yes < 5 or (n - n_yes) < 5:
-        print("NOTE: outcome mix is lopsided (need both YES and NO "
-              "resolutions) - divergence-direction results are unreliable "
-              "until both sides accumulate, same confound as the historical backtest.")
+
+def calibration(scored) -> dict:
+    """Divergence vs correctness over scored entries: does the brain's raw
+    probability land closer to the outcome than the market's did at entry?"""
+    pre = np.array([e["pre_prob"] for e in scored], dtype=float)
+    mkt = np.array([e["market_prob"] for e in scored], dtype=float)
+    out = np.array([e["outcome"] for e in scored], dtype=float)
+    closer = np.abs(pre - out) < np.abs(mkt - out)
+
+    def tilt(mask):
+        return {"n": int(mask.sum()), "brain_closer": int(closer[mask].sum())}
+
+    return {
+        "n": len(scored),
+        "n_yes": int(out.sum()),
+        "brain_brier": float(np.mean((pre - out) ** 2)),
+        "market_brier": float(np.mean((mkt - out) ** 2)),
+        "brain_signed_error": float(np.mean(pre - out)),
+        "market_signed_error": float(np.mean(mkt - out)),
+        "brain_closer": int(closer.sum()),
+        "bullish": tilt(pre > mkt),
+        "bearish": tilt(pre < mkt),
+    }
+
+
+def forward_calibration(db_path: str, lookup_outcome) -> dict:
+    """Score every entry in db_path on its market's outcome, and report the
+    realised P&L of all closes as a separate number: whether the model was
+    right and whether trading made money are different questions."""
+    result = score_entries(load_entries(db_path), lookup_outcome)
+    result["calibration"] = calibration(result["scored"]) if result["scored"] else None
+    result["realized_pnl"] = Ledger(db_path).realized_pnl()
+    return result
+
+
+def print_report(report: dict) -> None:
+    print(f"Entries: {len(report['scored'])} scored, {len(report['pending'])} pending "
+          f"(market not resolved yet), {len(report['unmatched'])} unmatched "
+          f"(no condition id in the Ledger)\n")
+
+    stats = report["calibration"]
+    if stats is None:
+        print("No entry's market has resolved yet - nothing to score. This is "
+              "expected early in a dry-run; re-run once entered markets resolve.")
+    else:
+        n, n_yes = stats["n"], stats["n_yes"]
+        print(f"=== Calibration (n={n} scored entries, {n_yes} YES / {n - n_yes} NO) ===\n")
+        print(f"Brain raw  Brier = {stats['brain_brier']:.5f}")
+        print(f"Market     Brier = {stats['market_brier']:.5f}")
+        print(f"Brain mean signed error = {stats['brain_signed_error']:+.5f}")
+        print(f"Market mean signed error = {stats['market_signed_error']:+.5f}\n")
+        print(f"Brain closer to outcome than market: {stats['brain_closer']}/{n} "
+              f"({100 * stats['brain_closer'] / n:.1f}%)")
+        for label, key in (("brain > market (bullish tilt)", "bullish"),
+                           ("brain < market (bearish tilt)", "bearish")):
+            t = stats[key]
+            if t["n"] == 0:
+                print(f"  {label}: n=0")
+                continue
+            print(f"  {label}: n={t['n']}  brain_closer={100 * t['brain_closer'] / t['n']:.1f}%")
+        if n < 30:
+            print("\nNOTE: n < 30 - not enough scored entries to draw any "
+                  "conclusion yet. Keep the dry-run running.")
+        if n_yes < 5 or (n - n_yes) < 5:
+            print("NOTE: outcome mix is lopsided (need both YES and NO "
+                  "resolutions) - divergence-direction results are unreliable "
+                  "until both sides accumulate, same confound as the historical backtest.")
+
+    print(f"\n=== Realised P&L (all closes, separate from calibration) ===\n"
+          f"Realised P&L = {report['realized_pnl']:+.2f} USD")
 
 
 def main():
     db_path = sys.argv[1] if len(sys.argv) > 1 else "trades.db"
+    if not os.path.exists(db_path):
+        print(f"Could not find {db_path}.")
+        print("Point this at the live trades DB (e.g. /app/trades.db on the instance).")
+        return
     try:
-        joined, dropped_unmapped, dropped_no_entry = load_resolved_trades(db_path)
+        report = forward_calibration(db_path, lookup_outcome=gamma_outcome)
     except sqlite3.OperationalError as exc:
         print(f"Could not read {db_path}: {exc}")
         print("Point this at the live trades DB (e.g. /app/trades.db on the instance).")
         return
-
-    if dropped_unmapped or dropped_no_entry:
-        print(f"(skipped {dropped_unmapped} unmapped + {dropped_no_entry} "
-              f"resolutions with no matching entry snapshot)\n")
-
-    if not joined:
-        print("No resolved trades with a matching entry snapshot yet - nothing "
-              "to analyze. This is expected early in a dry-run; re-run once "
-              "markets the bot entered have resolved.")
-        return
-
-    analyze(joined)
+    print_report(report)
 
 
 if __name__ == "__main__":
