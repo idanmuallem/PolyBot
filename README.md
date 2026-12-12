@@ -551,6 +551,7 @@ Required GitHub secrets: `AWS_ROLE_ARN`, ECR repository URL, EC2 instance ID.
 | `MIN_TRADING_BALANCE` | `5.0` | Minimum wallet balance to allow new trades |
 | `TAKE_PROFIT_PCT` | `0.25` | Close position at +25% PnL on the best bid |
 | `STOP_LOSS_PCT` | `-0.25` | Close position at -25% PnL on the best bid |
+| `MIN_IMPROVEMENT` | `0.10` | Opportunity swap margin: a held position is sold to fund an entry only when the candidate's EV beats its hold EV (on bid minus fee) by this much |
 | `ENGINE_LOOP_DELAY` | `2.0` | Seconds between scan cycles |
 | `TRADES_DB_PATH` | `/app/trades.db` | SQLite database path (single-wallet mode). Also derives the paper trading data directory as `<parent of this path>/paper_trading` (e.g. `/app/paper_trading`) — must line up with whatever host directory is volume-mounted to that container path, or paper positions/balance/token map won't survive a redeploy |
 | `WALLET_CONFIG_PATH` | — | Path to a wallet `config.json`; if set, overrides `.env`-based config for that wallet |

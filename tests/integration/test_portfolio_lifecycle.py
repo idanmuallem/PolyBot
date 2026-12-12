@@ -9,6 +9,7 @@ from core.trading_config import TradingConfig
 from trading.account import Account
 from trading.executor import TradeExecutor
 from trading.fake_venue import FakeVenue
+from trading.ledger import Ledger
 from trading.risk_manager import PortfolioManager
 from trading.venue import MarketRef
 
@@ -18,7 +19,7 @@ def _market(name):
                      fee_schedule=FeeSchedule(0.0))
 
 
-def _make_components(cash=50.0, take_profit=0.20, stop_loss=-0.50):
+def _make_components(cash=50.0, take_profit=0.20, stop_loss=-0.50, ledger=None):
     venue = FakeVenue(cash=cash)
     bridge = DataBridge()
     config = TradingConfig(
@@ -29,7 +30,7 @@ def _make_components(cash=50.0, take_profit=0.20, stop_loss=-0.50):
     )
     executor = TradeExecutor(config=config, venue=venue)
     account = Account(active_venue=lambda: executor.venue, bridge=bridge, config=config)
-    pm = PortfolioManager(bridge=bridge, executor=executor, config=config, account=account)
+    pm = PortfolioManager(bridge=bridge, executor=executor, config=config, account=account, ledger=ledger)
     return pm, account, venue
 
 
@@ -64,37 +65,48 @@ def test_take_profit_exit_increases_balance():
     assert account.refresh().cash == pytest.approx(before + 12.5)
 
 
-# ── free_up_capital sells weakest first ──────────────────────────────────────
+# ── free_up_capital sells the weakest hold EV first ──────────────────────────
 
 def _spend_all(venue):
     """Park the remaining cash in a third, flat holding so cash is $0."""
     _hold(venue, "parked", usd=venue.cash(), entry=0.50)
 
 
-def test_free_up_capital_sells_weakest_first():
-    pm, account, venue = _make_components(cash=40.0)
-    _hold(venue, "strong", usd=10.0, entry=0.50, now=0.45)      # -10%
-    _hold(venue, "weak", usd=10.0, entry=0.50, now=0.35)        # -30%
+def _enter(ledger, name, post_prob):
+    ledger.record_entry(token_id=name, condition_id=f"c-{name}", side="YES", shares=20.0,
+                        price=0.50, venue="paper", strategy="crypto", post_prob=post_prob)
+
+
+def test_free_up_capital_sells_the_weakest_hold_ev_first(tmp_path):
+    ledger = Ledger(str(tmp_path / "trades.db"))
+    pm, account, venue = _make_components(cash=40.0, ledger=ledger)
+    _hold(venue, "strong", usd=10.0, entry=0.50, now=0.45)      # hold EV 0.60 / 0.443 - 1 = 0.36
+    _hold(venue, "weak", usd=10.0, entry=0.50, now=0.35)        # hold EV 0.36 / 0.343 - 1 = 0.05
+    _enter(ledger, "strong", 0.60)
+    _enter(ledger, "weak", 0.36)
     _spend_all(venue)
 
     sold = []
     pm.free_up_capital(
-        required_amount=4.0,
+        4.0, 1.0,
         log_func=lambda level, asset, token, *a, **kw: sold.append(token) if level == "OPPORTUNITY-SWAP" else None,
     )
 
     assert sold[0] == "weak"
 
 
-def test_free_up_capital_stops_when_enough():
-    pm, account, venue = _make_components(cash=40.0)
+def test_free_up_capital_stops_when_enough(tmp_path):
+    ledger = Ledger(str(tmp_path / "trades.db"))
+    pm, account, venue = _make_components(cash=40.0, ledger=ledger)
     _hold(venue, "pos_a", usd=10.0, entry=0.50, now=0.35)       # weakest: frees $7
     _hold(venue, "pos_b", usd=10.0, entry=0.50, now=0.40)
+    _enter(ledger, "pos_a", 0.36)
+    _enter(ledger, "pos_b", 0.42)
     _spend_all(venue)
 
     sold = []
     freed = pm.free_up_capital(
-        required_amount=5.0,
+        5.0, 1.0,
         log_func=lambda level, asset, token, *a, **kw: sold.append(token) if level == "OPPORTUNITY-SWAP" else None,
     )
 

@@ -86,6 +86,13 @@ class TradingConfig:
     take_profit_pct: float = 0.25
     stop_loss_pct: float = -0.25
 
+    # Opportunity swap margin (trading/risk_manager.py): a held position is
+    # sold to fund an entry only when the candidate's EV beats the
+    # position's hold EV (on its bid minus fee) by at least this much. 0.10
+    # covers a round trip: two taker fees (~1.5% each at a 0.50 price, rate
+    # 0.03) plus the spread crossed on the rebuy, a few percent.
+    min_improvement: float = 0.10
+
     loop_delay_seconds: float = 2.0
     max_daily_trades: int = 10
     private_key: str = ""
@@ -149,6 +156,7 @@ class TradingConfig:
             min_trading_balance=float(os.getenv("MIN_TRADING_BALANCE", "5.0")),
             take_profit_pct=float(os.getenv("TAKE_PROFIT_PCT", "0.25")),
             stop_loss_pct=float(os.getenv("STOP_LOSS_PCT", "-0.25")),
+            min_improvement=float(os.getenv("MIN_IMPROVEMENT", "0.10")),
             loop_delay_seconds=float(os.getenv("ENGINE_LOOP_DELAY", "2.0")),
             max_daily_trades=int(os.getenv("MAX_DAILY_TRADES", "10")),
             trading_mode=os.getenv("TRADING_MODE", "dry_run").strip().lower(),

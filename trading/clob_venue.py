@@ -444,5 +444,4 @@ def _position_from_data_api(raw: Any) -> Optional[Position]:
         value=value,
         pnl_ratio=pnl_ratio,
         side=str(raw.get("outcome") or raw.get("side") or "UNKNOWN"),
-        live_ev=float(pnl_ratio),
     )

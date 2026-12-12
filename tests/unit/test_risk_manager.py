@@ -52,7 +52,7 @@ def _bid(executor, bid):
     executor.venue.best_bid.return_value = bid
 
 
-def _pos(pnl_ratio=0.0, live_ev=0.0, token_id="tok1", price=0.50, shares=10.0, value=5.0, side="YES"):
+def _pos(pnl_ratio=0.0, token_id="tok1", price=0.50, shares=10.0, value=5.0, side="YES"):
     return Position(
         market_id="mkt1",
         token_id=token_id,
@@ -62,7 +62,6 @@ def _pos(pnl_ratio=0.0, live_ev=0.0, token_id="tok1", price=0.50, shares=10.0, v
         value=value,
         pnl_ratio=pnl_ratio,
         side=side,
-        live_ev=live_ev,
     )
 
 
@@ -266,7 +265,7 @@ def test_exit_cooldown_expires_and_is_pruned():
 
 def test_no_exit_within_bounds():
     pm, bridge, executor = _make_pm()
-    pos = _pos(pnl_ratio=0.10, live_ev=-0.50, token_id="fine_tok")
+    pos = _pos(pnl_ratio=0.10, token_id="fine_tok")
     executor.get_open_positions.return_value = [pos]
     _bid(executor, 0.44)  # +10%
 
@@ -356,97 +355,59 @@ def test_manage_portfolio_stashes_each_positions_asset_type(ledger):
     assert bridge.position_analytics["analytics_tok"] == {"asset_type": "Crypto::BTCUSDT"}
 
 
-# ── optimize_for_candidate ────────────────────────────────────────────────────
+# ── free_up_capital (Opportunity swap) ────────────────────────────────────────
 
-def test_cull_weak_position(ledger):
+def test_free_up_capital_sells_the_weakest_hold_ev_first(ledger):
     pm, bridge, executor = _make_pm(ledger=ledger)
-    # Position: post_prob=0.10, current_price=0.50 → live_ev=-0.80
-    # Candidate: ev=0.55; 0.55 >= -0.80 + 0.10 → cull ✓
-    pos = _pos(pnl_ratio=0.0, token_id="weak_tok", price=0.50, shares=10.0, value=5.0)
-    _enter(ledger, "weak_tok", post_prob=0.10)
-    executor.get_open_positions.return_value = [pos]
+    executor.get_balance.return_value = 0.0
+    # Same bid (0.50), so the lower fair value is the weaker hold EV.
+    _enter(ledger, "strong", post_prob=0.60)
+    _enter(ledger, "weak", post_prob=0.45)
+    executor.get_open_positions.return_value = [_pos(token_id="strong"), _pos(token_id="weak")]
     executor.sell_position.return_value = SOLD_ALL
+    _bid(executor, 0.50)
 
-    freed = pm.optimize_for_candidate(
-        new_candidate_ev=0.55, min_improvement=0.10, log_func=lambda *a, **kw: None
-    )
+    swapped = []
+    pm.free_up_capital(4.0, 1.0, lambda level, asset, token, *a, **kw:
+                       swapped.append(token) if level == "OPPORTUNITY-SWAP" else None)
 
-    assert freed > 0
-    executor.sell_position.assert_called_once()
-
-
-def test_no_cull_competitive_position(ledger):
-    pm, bridge, executor = _make_pm(ledger=ledger)
-    # Position: post_prob=0.80, current_price=0.50 → live_ev=0.60
-    # Candidate: ev=0.55; 0.55 < 0.60 + 0.10=0.70 → don't cull ✓
-    pos = _pos(pnl_ratio=0.0, token_id="comp_tok", price=0.50, shares=10.0, value=5.0)
-    _enter(ledger, "comp_tok", post_prob=0.80)
-    executor.get_open_positions.return_value = [pos]
-
-    freed = pm.optimize_for_candidate(
-        new_candidate_ev=0.55, min_improvement=0.10, log_func=lambda *a, **kw: None
-    )
-
-    assert freed == 0.0
-    executor.sell_position.assert_not_called()
-
-
-# ── free_up_capital ───────────────────────────────────────────────────────────
-
-def test_free_up_capital_sells_weakest_first():
-    pm, bridge, executor = _make_pm()
-    bridge.current_balance = 0.0  # force liquidation
-    pos_strong = _pos(pnl_ratio=-0.10, token_id="strong", price=0.50, shares=10.0, value=5.0)
-    pos_weak = _pos(pnl_ratio=-0.30, token_id="weak", price=0.50, shares=10.0, value=5.0)
-    executor.get_open_positions.return_value = [pos_strong, pos_weak]
-    executor.sell_position.return_value = SOLD_ALL
-
-    sold_tokens = []
-    pm.free_up_capital(
-        required_amount=4.0,
-        log_func=lambda level, asset, token, *a, **kw: sold_tokens.append(token),
-    )
-
-    # Weakest position (pnl_ratio=-0.30) is sold first
-    assert sold_tokens[0] == "weak"
+    assert swapped[0] == "weak"
 
 
 # ── Every exit path goes through the Gate ────────────────────────────────────
 
-def test_dead_position_retry_cap_spans_cull_swap_and_rule_exits(ledger):
-    """Regression (98748ae), extended to the cull and swap paths: a position
-    that can never sell is tried at most MAX_EXIT_ATTEMPTS times in total,
-    whichever exit path makes the attempt. Cull and swap used to bypass the
-    cap and retry it forever."""
+def test_dead_position_retry_cap_spans_swap_and_rule_exits(ledger):
+    """Regression (98748ae), extended to the swap path: a position that can
+    never sell is tried at most MAX_EXIT_ATTEMPTS times in total, whichever
+    exit path makes the attempt. The swap used to bypass the cap and retry
+    it forever."""
     pm, bridge, executor = _make_pm(ledger=ledger)
     _enter(ledger, "dead_tok", post_prob=0.50)
     executor.get_open_positions.return_value = [_pos(pnl_ratio=-1.0, token_id="dead_tok")]
+    executor.get_balance.return_value = 0.0
     executor.sell_position.return_value = False
-    _bid(executor, 0.01)
+    _bid(executor, 0.20)  # -50% on 0.40: stop-loss; hold EV 1.56, swapped for EV 5.0
     def noop(*a, **kw):
         return None
 
     for _ in range(3):
-        pm.optimize_for_candidate(new_candidate_ev=1.0, log_func=noop)  # portfolio cull
-        pm.free_up_capital(1_000.0, noop)                                # opportunity swap
-        pm.manage_portfolio(noop)                                        # stop-loss
+        pm.free_up_capital(1_000.0, 5.0, noop)  # opportunity swap
+        pm.manage_portfolio(noop)                # stop-loss
 
-    assert executor.sell_position.call_count == 5
+    assert executor.sell_position.call_count == MAX_EXIT_ATTEMPTS
     assert pm.gate.can_exit(_pos(token_id="dead_tok")).reason == "exit_attempts_exhausted"
 
 
 @freeze_time("2026-06-02T00:00:00+00:00")
-@pytest.mark.parametrize("path", ["cull", "swap"])
-def test_cull_and_swap_sales_start_the_post_exit_cooldown(ledger, path):
+def test_a_swap_sale_starts_the_post_exit_cooldown(ledger):
     pm, bridge, executor = _make_pm(ledger=ledger)
     _enter(ledger, "weak_tok", post_prob=0.50)
     executor.get_open_positions.return_value = [_pos(pnl_ratio=-0.10, token_id="weak_tok")]
+    executor.get_balance.return_value = 0.0
     executor.sell_position.return_value = SOLD_ALL
+    _bid(executor, 0.50)
 
-    if path == "cull":
-        pm.optimize_for_candidate(new_candidate_ev=1.0, log_func=lambda *a: None)
-    else:
-        pm.free_up_capital(1_000.0, lambda *a: None)
+    pm.free_up_capital(1_000.0, 1.0, lambda *a: None)
 
     assert pm.gate.exit_cooldown_until("weak_tok") == datetime(2026, 6, 3, tzinfo=timezone.utc)
 
@@ -461,7 +422,7 @@ def _live_dead_position(ledger):
     executor.sell_position.return_value = False
     executor.get_balance.return_value = 0.0
     ledger.record_entry(token_id="dead_tok", condition_id="c", side="YES", shares=10.0, price=0.40,
-                        venue="live", strategy="crypto")
+                        venue="live", strategy="crypto", post_prob=0.50)
     pos = _pos(pnl_ratio=-1.0, token_id="dead_tok")
     return pm, executor, pos
 
@@ -470,30 +431,18 @@ def _expired(rows):
     return [payload for level, payload in rows if level == "EXPIRED"]
 
 
-def test_cull_that_gives_up_in_live_run_records_the_expiry(ledger):
+def test_free_up_capital_that_gives_up_in_live_run_records_the_expiry(ledger):
     pm, executor, pos = _live_dead_position(ledger)
+    executor.get_open_positions.return_value = [pos]
+    _bid(executor, 0.40)  # hold EV ~ 0.26 (fair 0.50), swapped for EV 1.0
     rows = []
     def log_func(level, asset_type, token_id, payload):
         return rows.append((level, payload))
 
     for _ in range(MAX_EXIT_ATTEMPTS):
-        pm._liquidate_position_value(pos, log_func)
+        pm.free_up_capital(100.0, 1.0, log_func)
 
     [expired] = _expired(rows)
     assert expired["sold"] is False
     assert ledger.holding("dead_tok") is None
     assert [t["kind"] for t in ledger.transactions()] == ["EXPIRED", "BUY"]
-
-
-def test_free_up_capital_that_gives_up_in_live_run_records_the_expiry(ledger):
-    pm, executor, pos = _live_dead_position(ledger)
-    executor.get_open_positions.return_value = [pos]
-    rows = []
-    def log_func(level, asset_type, token_id, payload):
-        return rows.append((level, payload))
-
-    for _ in range(MAX_EXIT_ATTEMPTS):
-        pm.free_up_capital(100.0, log_func)
-
-    assert len(_expired(rows)) == 1
-    assert ledger.holding("dead_tok") is None

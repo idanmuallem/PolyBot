@@ -159,7 +159,6 @@ class PaperVenue:
                 value=current_value,
                 pnl_ratio=pnl_ratio,
                 side=outcome.upper(),
-                live_ev=pnl_ratio,
             ))
 
         self._positions_cache = positions

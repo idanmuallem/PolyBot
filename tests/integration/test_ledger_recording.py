@@ -204,30 +204,17 @@ def test_failed_sale_is_not_recorded(tmp_path):
     assert len(ledger.transactions()) == 1
 
 
-def test_free_up_capital_sale_is_recorded(tmp_path):
-    pm, executor, ledger, db = _portfolio(tmp_path, [_held(current=0.50)])
-    ledger.record_entry(token_id="tok1", condition_id="cond1", side="YES", shares=10.0,
-                        price=0.40, venue="paper", strategy="crypto")
-    executor.sell_position.return_value = SOLD_ALL
-
-    pm.free_up_capital(1_000.0, lambda *a: None)
-
-    sale = ledger.transactions()[0]
-    assert (sale["kind"], sale["reason"]) == ("SELL", "OPPORTUNITY-SWAP")
-    assert ledger.holding("tok1") is None
-
-
-def test_portfolio_cull_sale_is_recorded(tmp_path):
+def test_opportunity_swap_sale_is_recorded(tmp_path):
     pm, executor, ledger, db = _portfolio(tmp_path, [_held(current=0.50)])
     ledger.record_entry(token_id="tok1", condition_id="cond1", side="YES", shares=10.0,
                         price=0.40, venue="paper", strategy="crypto",
-                        post_prob=0.50)  # live_ev ~ 0 at 0.50: weak
+                        post_prob=0.50)  # hold EV ~ 0.02 at a 0.50 bid: weak
     executor.sell_position.return_value = SOLD_ALL
 
-    pm.optimize_for_candidate(new_candidate_ev=1.0, log_func=lambda *a: None)
+    pm.free_up_capital(1_000.0, 1.0, lambda *a: None)
 
     sale = ledger.transactions()[0]
-    assert (sale["kind"], sale["reason"]) == ("SELL", "PORTFOLIO-CULL")
+    assert (sale["kind"], sale["reason"]) == ("SELL", "OPPORTUNITY-SWAP")
     assert ledger.holding("tok1") is None
 
 

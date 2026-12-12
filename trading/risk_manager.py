@@ -2,6 +2,7 @@ import time
 from datetime import datetime, timezone
 from typing import List, Optional
 
+from core.fees import ASSUMED_FEE_SCHEDULE
 from store import writer as store_writer
 
 from trading import sell_orders
@@ -33,6 +34,9 @@ class PortfolioManager:
         self._last_resolve_check_at = 0.0
         self.take_profit_pct = float(config.take_profit_pct)
         self.stop_loss_pct = float(config.stop_loss_pct)
+        # Opportunity swap margin: the candidate's EV must beat a held
+        # position's hold EV by this much for the position to be sold.
+        self.min_improvement = float(config.min_improvement)
 
         # Correlation exposure (see trading/correlation.py) — used both to
         # log correlation_exposure on new candidates and to feed the
@@ -135,27 +139,6 @@ class PortfolioManager:
             sell_orders.awaiting_cash(order, now)
             for order in self.ledger.sell_orders(venue=self._venue_name())
         )
-
-    def _liquidate_position_value(self, position, log_func) -> float:
-        token_id = str(self._position_field(position, "token_id", "") or "")
-        shares = float(self._position_field(position, "shares", 0.0) or 0.0)
-        current_price = float(self._position_field(position, "current_price", 0.0) or 0.0)
-        position_value = float(self._position_field(position, "value", shares * current_price) or 0.0)
-
-        if not token_id or shares <= 0.0 or current_price <= 0.0:
-            return 0.0
-
-        try:
-            sale, gave_up = self._sell(position, "PORTFOLIO-CULL", log_func)
-        except Exception as exc:
-            print(f"[PORTFOLIO-CULL] Liquidation failed for {token_id}: {exc}")
-            return 0.0
-
-        if gave_up:
-            self._record_gave_up(position, log_func)
-        if sale.status not in (sell_orders.SOLD, sell_orders.PARTIAL):
-            return 0.0
-        return max(0.0, float(position_value) * min(1.0, sale.shares / shares))
 
     def _cash(self) -> float:
         if self.account is not None:
@@ -277,81 +260,35 @@ class PortfolioManager:
             ),
         })
 
-    def optimize_for_candidate(self, new_candidate_ev: float, min_improvement: float = 0.10, log_func=None) -> float:
-        """Liquidate positions materially weaker than the new candidate to pool capital."""
-        try:
-            self.refresh_positions()
-            open_positions = list(getattr(self.bridge, "current_portfolio", []) or [])
-            if not open_positions or self._sell_pending():
-                return 0.0
+    def _hold_valuation(self, position):
+        """(hold EV, bid, sell value) of a held position, or None when it
+        can't be judged: no fair value recorded at entry, or no bid.
 
-            freed_capital = 0.0
-            liquidated_count = 0
+        The sell value is what one share fetches now: the held token's best
+        bid minus the taker fee per share. The Ledger keeps no fee schedule
+        for a held market, so the assumed one (core/fees.py) is used. The
+        hold EV is the held side's fair value (post_prob for YES, 1 -
+        post_prob for NO) over that sell value, minus one: the same measure
+        as a candidate's EV on the cash a sale would raise."""
+        post_prob = self._resolve_position_fair_value(position)
+        token_id = str(self._position_field(position, "token_id", "") or "")
+        if post_prob is None or not token_id:
+            return None
+        bid = self.executor.venue.best_bid(token_id)
+        if bid is None:
+            return None
+        sell_value = float(bid) - ASSUMED_FEE_SCHEDULE.per_share(float(bid))
+        if sell_value <= 0.0:
+            return None
+        side = str(self._entry_field(position, "side") or self._position_field(position, "side", "") or "")
+        fair = 1.0 - float(post_prob) if side.upper() == "NO" else float(post_prob)
+        return fair / sell_value - 1.0, float(bid), sell_value
 
-            for position in open_positions:
-                try:
-                    post_prob = self._resolve_position_fair_value(position)
-                    if post_prob is None:
-                        continue
-
-                    size = float(
-                        self._position_field(position, "shares", 0.0)
-                        or self._position_field(position, "size", 0.0)
-                        or 0.0
-                    )
-                    if size <= 0.0:
-                        continue
-
-                    current_value = float(
-                        self._position_field(position, "value", 0.0)
-                        or self._position_field(position, "currentValue", 0.0)
-                        or 0.0
-                    )
-                    current_price = (
-                        current_value / size if current_value > 0.0
-                        else float(self._position_field(position, "current_price", 0.0) or 0.0)
-                    )
-                    if current_price <= 0.001:
-                        continue
-
-                    live_ev = (max(0.001, min(0.999, float(post_prob))) / float(current_price)) - 1.0
-
-                    if float(new_candidate_ev) >= float(live_ev) + float(min_improvement):
-                        asset = str(self._position_field(position, "token_id", "UNKNOWN") or "UNKNOWN")
-                        print(f"[PORTFOLIO-CULL] Weak position: {asset} (live_ev={live_ev:.2f})")
-
-                        recovered = self._liquidate_position_value(
-                            position, log_func or (lambda *a, **k: None)
-                        )
-                        if recovered <= 0.0:
-                            if self._sell_pending():
-                                break
-                            continue
-
-                        freed_capital += float(recovered)
-                        liquidated_count += 1
-                except Exception as exc:
-                    print(f"[PORTFOLIO-CULL] Failed to evaluate position: {exc}")
-                    continue
-
-            print(f"[OPPORTUNITY-SWAP] Culled {liquidated_count} positions, recovered ${freed_capital:.2f}")
-
-            if log_func is not None and liquidated_count > 0:
-                log_func("PORTFOLIO-CULL", "Portfolio", "MULTI", {
-                    "liquidated_count": liquidated_count,
-                    "freed_capital": round(float(freed_capital), 4),
-                    "new_candidate_ev": round(float(new_candidate_ev), 4),
-                    "min_improvement": round(float(min_improvement), 4),
-                })
-
-            self.refresh_positions()
-            return float(freed_capital)
-        except Exception as exc:
-            print(f"[PORTFOLIO-CULL] Optimization failed: {exc}")
-            return 0.0
-
-    def free_up_capital(self, required_amount: float, log_func) -> bool:
-        """Sell weakest positions (by PnL) until required_amount of cash is available."""
+    def free_up_capital(self, required_amount: float, candidate_ev: float, log_func) -> bool:
+        """The Opportunity swap: raise *required_amount* of cash for an entry
+        whose EV is *candidate_ev* by selling, at their bid and weakest hold
+        EV first, only positions the candidate beats by min_improvement.
+        Returns True once the cash is there."""
         self.refresh_positions()
 
         if self._cash() >= float(required_amount):
@@ -359,18 +296,19 @@ class PortfolioManager:
         if self._sell_pending():
             return False
 
-        weakest_first = sorted(
-            list(self.bridge.current_portfolio),
-            key=lambda p: float(getattr(p, "pnl_ratio", 0.0)),
-        )
+        swappable = []
+        for position in list(self.bridge.current_portfolio):
+            valuation = self._hold_valuation(position)
+            if valuation is None:
+                continue
+            hold_ev = valuation[0]
+            if float(candidate_ev) >= hold_ev + self.min_improvement:
+                swappable.append((valuation, position))
+        swappable.sort(key=lambda item: item[0][0])
 
-        for position in weakest_first:
-            token_id = str(position.token_id)
-            shares = float(position.shares)
-            current_price = float(position.current_price)
-            position_value = float(getattr(position, "value", shares * current_price))
-
-            sale, gave_up = self._sell(position, "OPPORTUNITY-SWAP", log_func)
+        for (hold_ev, bid, sell_value), position in swappable:
+            token_id = str(self._position_field(position, "token_id", "") or "")
+            sale, gave_up = self._sell(position, "OPPORTUNITY-SWAP", log_func, price=bid)
             if gave_up:
                 self._record_gave_up(position, log_func)
             if sale.status == sell_orders.PENDING:
@@ -380,8 +318,14 @@ class PortfolioManager:
 
             cash = self._cash()
             log_func("OPPORTUNITY-SWAP", "Portfolio", token_id, {
-                "message": f"Liquidated {token_id} to free capital for high-EV trade.",
-                "freed_value": round(position_value, 4),
+                "message": f"Sold {token_id} to fund a higher-EV entry.",
+                "shares": sale.shares,
+                "price": sale.price,
+                "bid": bid,
+                "sell_value": round(sell_value, 4),
+                "hold_ev": round(hold_ev, 4),
+                "candidate_ev": round(float(candidate_ev), 4),
+                "min_improvement": self.min_improvement,
                 "required_amount": round(float(required_amount), 4),
                 "current_balance": round(cash, 4),
             })
