@@ -514,8 +514,8 @@ class PortfolioManager:
         blocking network calls this makes are accepted the same way other
         blocking calls are in this sequential loop.
 
-        resolve_arbitrage=config.enable_arbitrage: the ENABLE_ARBITRAGE kill
-        switch also covers this cleanup path, not just new-trade entry.
+        resolve_arbitrage=self.enable_arbitrage (fixed False): leftover
+        arbitrage positions are not resolved here.
         """
         now = time.time()
         if now - self._last_resolve_check_at < 900.0:
@@ -582,11 +582,8 @@ class PortfolioManager:
         self.refresh_positions()
 
         for position in list(self.bridge.current_portfolio):
-            # ENABLE_ARBITRAGE kill switch: while arbitrage is disabled, no
-            # arbitrage-specific handling may run at all — not even exiting
-            # an already-open arbitrage leg — regardless of what's in the
-            # book. Non-arbitrage (crypto) positions in this same loop are
-            # completely unaffected by this check.
+            # Arbitrage is gone: a leftover arbitrage leg gets no handling,
+            # not even an exit. Crypto positions are unaffected.
             if not self.enable_arbitrage and self._is_arbitrage_position(position):
                 continue
 
