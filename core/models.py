@@ -70,4 +70,3 @@ class Position:
     value: float
     pnl_ratio: float          # fraction: 0.25 = +25%, -0.50 = -50%
     side: str = "UNKNOWN"
-    live_ev: float = 0.0

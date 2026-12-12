@@ -146,11 +146,13 @@ def test_raising_cash_waits_for_an_unread_sale(tmp_path):
     eth = MarketRef(yes_token_id="eth-yes", condition_id="0xeth", slug="eth")
     live.list_market(eth, yes_price=0.50)
     live.buy(eth, "YES", 5.0)
+    ctx.ledger.record_entry(token_id="eth-yes", condition_id="0xeth", side="YES", shares=10.0,
+                            price=0.50, venue="live", strategy="crypto", post_prob=0.50)
     live.fail_order_reads()
     pipeline.venue = live
 
-    assert ctx.portfolio_manager.free_up_capital(1000.0, lambda *a: None) is False
-    assert ctx.portfolio_manager.free_up_capital(1000.0, lambda *a: None) is False
+    assert ctx.portfolio_manager.free_up_capital(1000.0, 1.0, lambda *a: None) is False
+    assert ctx.portfolio_manager.free_up_capital(1000.0, 1.0, lambda *a: None) is False
 
     assert len([f for f in live.fills if f[0] == "sell"]) == 1
 
@@ -175,7 +177,9 @@ async def test_a_stuck_sale_does_not_block_raising_cash_elsewhere(tmp_path):
     eth = MarketRef(yes_token_id="eth-yes", condition_id="0xeth", slug="eth")
     live.list_market(eth, yes_price=0.50)
     live.buy(eth, "YES", 5.0)
-    ctx.portfolio_manager.free_up_capital(1000.0, lambda *a: None)
+    ctx.ledger.record_entry(token_id="eth-yes", condition_id="0xeth", side="YES", shares=10.0,
+                            price=0.50, venue="live", strategy="crypto", post_prob=0.50)
+    ctx.portfolio_manager.free_up_capital(1000.0, 1.0, lambda *a: None)
 
     # Both are followed: the stuck one was not given up on.
     assert sorted(o.token_id for o in ctx.ledger.sell_orders()) == ["btc-yes", "eth-yes"]

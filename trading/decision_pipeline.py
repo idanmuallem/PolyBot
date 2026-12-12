@@ -363,24 +363,16 @@ class SequentialTradingPipeline:
         available_cash = cash_balance
         freed_cash = 0.0
         if available_cash < cash_needed:
-            # First pass: swap out positions with materially worse EV
+            # Opportunity swap: sell only positions this candidate beats by
+            # min_improvement (judged on their sell value).
             try:
-                freed_cash = float(self.portfolio_manager.optimize_for_candidate(
-                    candidate.final_ev, min_improvement=0.10, log_func=self.log_func,
-                ))
+                self.portfolio_manager.free_up_capital(cash_needed, candidate.final_ev, self.log_func)
             except Exception as exc:
-                print(f"[PIPELINE] Portfolio optimization failed: {exc}")
-            available_cash += freed_cash
-
-            # Second pass: if still short, sell weakest positions regardless of EV
-            if available_cash < cash_needed:
-                try:
-                    self.portfolio_manager.free_up_capital(cash_needed, self.log_func)
-                except Exception as exc:
-                    print(f"[PIPELINE] free_up_capital failed: {exc}")
+                print(f"[PIPELINE] free_up_capital failed: {exc}")
 
             # What the sales actually freed, as the Venue reports it.
             available_cash = self.account.refresh().cash
+            freed_cash = max(0.0, available_cash - cash_balance)
 
         approved_bet = desired_bet
         if available_cash < cash_needed:

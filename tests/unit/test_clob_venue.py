@@ -255,8 +255,7 @@ def test_open_positions_reads_the_data_api_for_the_proxy_wallet():
     assert position.shares == pytest.approx(10.0)
     assert position.value == pytest.approx(4.04)
     assert position.side == "Yes"
-    # A 1% gain gives live_ev == pnl_ratio == 0.01.
-    assert position.live_ev == pytest.approx(0.01, abs=0.001)
+    assert position.pnl_ratio == pytest.approx(0.01, abs=0.001)
 
 
 def test_open_positions_skips_empty_rows_and_derives_missing_fields():

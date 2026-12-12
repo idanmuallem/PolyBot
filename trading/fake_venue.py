@@ -192,7 +192,6 @@ class FakeVenue:
                 value=h.shares * price,
                 pnl_ratio=pnl_ratio,
                 side=h.side,
-                live_ev=pnl_ratio,
             ))
         return positions
 
