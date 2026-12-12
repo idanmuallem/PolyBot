@@ -78,8 +78,8 @@ class Account:
         self._max_drawdown_pct = float(max_drawdown_pct)
         self._log = log_func or (lambda *a, **kw: None)
         self._snapshot = AccountSnapshot()
-        self._spent: dict[str, float] = {}
-        self._trades: dict[str, int] = {}
+        self._spent = 0.0  # today's entry spend
+        self._trades = 0   # today's entry count
         self._day = None  # UTC date today's spend and trade counts belong to
         self._peak_venue = None  # name of the Venue peak equity was measured on
         self._positions_unavailable = False  # an outage is being logged (see refresh())
@@ -104,46 +104,37 @@ class Account:
 
     # -- budget ---------------------------------------------------------------
 
-    def reserve(self, strategy: str, usd: float) -> "Approved | Refused":
-        """May *strategy* spend *usd* on one trade now?
+    def reserve(self) -> "Approved | Refused":
+        """May one more entry be made now, and for how much?
 
-        Refused if the trade doesn't fit in today's per-strategy or
-        account-wide trade count, or nothing is left of today's budget.
-        Otherwise Approved with the amount allowed: *usd* capped at
-        max_bet_size_usd and at what is left of the strategy's and the
-        account's daily budget. Reserving holds nothing: record_fill() is
-        what spends.
+        One daily budget governs every entry: daily_limit_usd of spend and
+        max_daily_trades entries per UTC budget day. Refused if the entry
+        would pass today's trade count or nothing is left of today's
+        budget. Otherwise Approved for the Stake (max_bet_size_usd), capped
+        at what is left of today's budget. Reserving holds nothing:
+        record_fill() is what spends.
         """
-        strategy_trades = self._trades.get(strategy, 0)
-        if strategy_trades + 1 > self._strategy_max_trades(strategy):
+        max_trades = int(self._config.max_daily_trades)
+        if self._trades + 1 > max_trades:
             return Refused("daily_trade_limit_would_be_exceeded", {
-                "strategy": strategy, "trades": 1,
-                "strategy_trades_today": strategy_trades,
-                "strategy_max_daily_trades": self._strategy_max_trades(strategy),
-            })
-        # Same reasoning as the global spend ceiling: per-strategy trade
-        # caps may sum past max_daily_trades, which TradingConfig only warns
-        # about, so the account-wide count is a ceiling of its own.
-        trades_today = sum(self._trades.values())
-        global_max = int(self._config.max_daily_trades)
-        if trades_today + 1 > global_max:
-            return Refused("global_daily_trade_limit_would_be_exceeded", {
-                "strategy": strategy, "trades": 1,
-                "trades_today": trades_today, "global_max_daily_trades": global_max,
+                "trades_today": self._trades, "max_daily_trades": max_trades,
             })
 
-        remaining = self._remaining_budget(strategy)
-        approved = min(float(usd), float(self._config.max_bet_size_usd), remaining)
+        remaining = float(self._config.daily_limit_usd) - self._spent
+        approved = min(float(self._config.max_bet_size_usd), remaining)
         if approved <= 0:
-            return Refused("daily_limit_reached", self._budget_detail(strategy))
+            return Refused("daily_limit_reached", {
+                "daily_limit_usd": round(float(self._config.daily_limit_usd), 4),
+                "spent_today": round(self._spent, 4),
+            })
         return Approved(usd=approved)
 
-    def record_fill(self, strategy: str, usd: float) -> None:
-        """One *strategy* entry filled for *usd*: it counts as one trade
-        and *usd* of spend against today's limits."""
-        self._spent[strategy] = self._spent.get(strategy, 0.0) + float(usd)
-        self._trades[strategy] = self._trades.get(strategy, 0) + 1
-        self._snapshot = replace(self._snapshot, spent_today=sum(self._spent.values()))
+    def record_fill(self, usd: float) -> None:
+        """One entry filled for *usd*: it counts as one trade and *usd* of
+        spend against today's budget."""
+        self._spent += float(usd)
+        self._trades += 1
+        self._snapshot = replace(self._snapshot, spent_today=self._spent)
         self._publish()
 
     def daily_reset(self, now: datetime) -> bool:
@@ -157,48 +148,22 @@ class Account:
         first = self._day is None
         self._day = day
         self._spent, self._trades = self._recorded_entries(day.isoformat())
-        self._snapshot = replace(self._snapshot, spent_today=sum(self._spent.values()))
+        self._snapshot = replace(self._snapshot, spent_today=self._spent)
         self._publish()
         return not first
 
-    def _recorded_entries(self, day: str) -> tuple[dict, dict]:
+    def _recorded_entries(self, day: str) -> tuple[float, int]:
+        """($ spent, number of entries) the Ledger recorded on *day*,
+        whatever strategy tag the rows carry."""
         if self._ledger is None:
-            return {}, {}
+            return 0.0, 0
         try:
             entries = self._ledger.entries_on(day)
         except Exception as exc:
             logger.warning(f"[ACCOUNT] Today's spend unavailable from the Ledger: {exc}")
-            return {}, {}
-        return ({s: usd for s, (usd, _n) in entries.items()},
-                {s: n for s, (_usd, n) in entries.items()})
-
-    def _strategy_limit(self, strategy: str) -> float:
-        cfg = self._config
-        if strategy == "crypto":
-            return float(cfg.crypto_daily_limit_usd)
-        return float(cfg.daily_limit_usd)
-
-    def _strategy_max_trades(self, strategy: str) -> int:
-        cfg = self._config
-        if strategy == "crypto":
-            return int(cfg.crypto_max_daily_trades)
-        return int(cfg.max_daily_trades)
-
-    def _remaining_budget(self, strategy: str) -> float:
-        # Per-strategy limits may sum past daily_limit_usd (TradingConfig
-        # only warns), so the global limit caps every strategy too.
-        strategy_left = self._strategy_limit(strategy) - self._spent.get(strategy, 0.0)
-        global_left = float(self._config.daily_limit_usd) - sum(self._spent.values())
-        return min(strategy_left, global_left)
-
-    def _budget_detail(self, strategy: str) -> dict:
-        return {
-            "strategy": strategy,
-            "strategy_daily_limit_usd": round(self._strategy_limit(strategy), 4),
-            "strategy_spent_today": round(self._spent.get(strategy, 0.0), 4),
-            "daily_limit_usd": round(float(self._config.daily_limit_usd), 4),
-            "spent_today": round(sum(self._spent.values()), 4),
-        }
+            return 0.0, 0
+        return (sum(usd for usd, _n in entries.values()),
+                sum(n for _usd, n in entries.values()))
 
     # -- refresh --------------------------------------------------------------
 

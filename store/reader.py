@@ -236,14 +236,13 @@ def _extract_payload_columns(parsed: pd.Series) -> dict:
         "Wang FV":     _get("wang_fair_value"),
         "Wang Edge":   _get("wang_edge"),
         "Strategy":    _get("strategy_type"),
-        "Kelly Frac":  _get("kelly_fraction_used"),
         "Correlation": _get("correlation_exposure"),
     }
 
 
 _NUMERIC_DISPLAY_COLS = [
     "Price", "Fair Value", "EV", "Bet ($)", "Shares",
-    "Raw Prob", "Entry k", "Wang FV", "Wang Edge", "Kelly Frac", "Correlation",
+    "Raw Prob", "Entry k", "Wang FV", "Wang Edge", "Correlation",
 ]
 
 
@@ -275,7 +274,7 @@ def process_logs_for_display(df: pd.DataFrame) -> pd.DataFrame:
     desired = [
         "Time", "Action", "Asset", "Side", "Strategy", "Market Name", "Reject Reason", "Model Used",
         "Price", "Fair Value", "EV", "Raw Prob", "Entry k", "Wang FV", "Wang Edge",
-        "Bet ($)", "Kelly Frac", "Correlation", "Shares", "Token",
+        "Bet ($)", "Correlation", "Shares", "Token",
     ]
     out = out[[c for c in desired if c in out.columns]]
 

@@ -40,7 +40,6 @@ def dry_run_config():
     return TradingConfig(
         trading_mode="dry_run",
         min_ev=0.30,
-        bankroll_usd=1000.0,
         daily_limit_usd=15.0,
         max_bet_size_usd=3.0,
         min_trading_balance=5.0,

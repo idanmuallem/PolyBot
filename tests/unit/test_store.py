@@ -199,20 +199,19 @@ def test_display_table_surfaces_wang_and_strategy_columns(db):
         "market_name": "BTC >100k", "price": 0.40, "post_prob": 0.55, "ev": 0.375,
         "pre_prob": 0.50, "wang_lambda": 0.15, "wang_fair_value": 0.55,
         "wang_edge": 0.15, "strategy_type": "model",
-        "kelly_fraction_used": 0.25, "correlation_exposure": 0.3,
+        "correlation_exposure": 0.3,
     }
     sw.log_event(bridge, "TRACK", "Crypto::BTC", "tok1", payload, db_path=db)
 
     table = sr.fetch_latest_history(db, limit=10)
 
-    for col in ("Strategy", "Raw Prob", "Entry k", "Wang FV", "Wang Edge", "Kelly Frac", "Correlation"):
+    for col in ("Strategy", "Raw Prob", "Entry k", "Wang FV", "Wang Edge", "Correlation"):
         assert col in table.columns
 
     row = table.iloc[0]
     assert row["Strategy"] == "model"
     assert row["Raw Prob"] == pytest.approx(0.50)
     assert row["Wang Edge"] == pytest.approx(0.15)
-    assert row["Kelly Frac"] == pytest.approx(0.25)
     assert row["Correlation"] == pytest.approx(0.3)
 
 

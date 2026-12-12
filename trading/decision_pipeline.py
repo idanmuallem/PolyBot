@@ -22,7 +22,6 @@ from core.wallet_context import WalletContext
 from trading.account import Account, Refused
 from trading.end_of_tick import EndOfTick
 from trading.gate import Skip
-from trading.kelly import kelly_bet_size
 from trading.venue import (
     most_fee_on_buy,
 )
@@ -37,8 +36,6 @@ class CandidateTrade:
     question: str
     post_prob: float
     pre_prob: float
-    kelly_size: float       # raw Kelly criterion fraction (edge/odds), before confidence/kelly_fraction scaling
-    kelly_bet_usd: float    # Kelly dollar bet size — confidence- and kelly_fraction-scaled, before the Account's caps
     model_used: str
     price_yes: float
     side: str
@@ -46,14 +43,12 @@ class CandidateTrade:
     ev_no: float
     final_ev: float
     entry_price: float
-    pricing_mode: str = "wang"
     wang_lambda: Optional[float] = None  # name kept for continuity; holds entry_k
     # (logit-shrink strength) as of the entry-side redesign, not a Wang
     # probit lambda. See core/models.py TradeSignal.wang_lambda.
     wang_fair_value: Optional[float] = None
     wang_edge: Optional[float] = None
     strategy_type: str = "model"       # "model" for brain-driven trades
-    kelly_fraction_used: float = 0.0   # the config.kelly_fraction applied when this bet was sized
     correlation_exposure: float = 0.0  # avg correlation with the currently open book (see trading/correlation.py)
     # Entry-snapshot inputs, logged so forward calibration (see
     # scripts/forward_calibration.py) can bucket resolved trades by moneyness
@@ -85,11 +80,9 @@ class SequentialTradingPipeline:
         self.max_bet_size_usd = float(self.config.max_bet_size_usd)
         self.safe_minimum = 1.0
 
-        # Wang Transform pricing — all of it (Wang Transform, market blending)
-        # now lives in BaseBrain.evaluate() (brains/base.py), which this
-        # pipeline calls directly rather than re-deriving fair value itself.
-        # "legacy" skips both layers for A/B comparison (see _stage_evaluate_ev).
-        self.pricing_mode = str(getattr(self.config, "pricing_mode", "wang") or "wang").lower()
+        # Entry pricing (the market-anchored blend) lives in
+        # BaseBrain.evaluate() (brains/base.py), which this pipeline calls
+        # directly rather than re-deriving fair value itself.
         self.wang_min_edge = float(getattr(self.config, "wang_min_edge", 0.05))
 
         self.executor = ctx.executor
@@ -166,17 +159,15 @@ class SequentialTradingPipeline:
     @staticmethod
     def _analytics_log_fields(candidate: CandidateTrade) -> dict:
         """Pricing/risk fields for log payloads (Phase 3 Wang fields, Phase 7
-        strategy/kelly/correlation fields) — lets us compare raw-brain EV
+        strategy/correlation fields) — lets us compare raw-brain EV
         against the Wang-adjusted edge, and separate model-driven from
         strategy-driven performance, from the trade history alone."""
         return {
-            "pricing_mode": candidate.pricing_mode,
             "pre_prob": round(candidate.pre_prob, 4),
             "wang_lambda": round(candidate.wang_lambda, 4) if candidate.wang_lambda is not None else None,
             "wang_fair_value": round(candidate.wang_fair_value, 4) if candidate.wang_fair_value is not None else None,
             "wang_edge": round(candidate.wang_edge, 4) if candidate.wang_edge is not None else None,
             "strategy_type": candidate.strategy_type,
-            "kelly_fraction_used": round(candidate.kelly_fraction_used, 4),
             "correlation_exposure": round(candidate.correlation_exposure, 4),
         }
 
@@ -250,21 +241,11 @@ class SequentialTradingPipeline:
         brain = get_brain_for_asset_type(asset_type)
 
         # Pricing (market-anchored interpolation between market and brain) is
-        # computed inside evaluate() — see brains/base.py. "legacy" mode uses
-        # entry_k=1.0, which under the market-anchored design means "trust the
-        # brain fully" (post_prob == raw brain probability, market ignored) —
-        # exactly the raw-probability A/B baseline. entry_k=0.0 would be the
-        # opposite (defer fully to market).
-        if self.pricing_mode == "legacy":
-            signal = brain.evaluate(
-                market, live_truth, min_ev=self.min_ev_threshold,
-                entry_k=1.0,
-            )
-        else:
-            signal = brain.evaluate(
-                market, live_truth, min_ev=self.min_ev_threshold,
-                entry_k=self.config.entry_k,
-            )
+        # computed inside evaluate() — see brains/base.py.
+        signal = brain.evaluate(
+            market, live_truth, min_ev=self.min_ev_threshold,
+            entry_k=self.config.entry_k,
+        )
 
         # Read AFTER evaluate() — get_brain_for_asset_type() constructs a
         # fresh brain every call, so last_model_used only reflects this
@@ -275,25 +256,21 @@ class SequentialTradingPipeline:
 
         pre_prob = signal.pre_prob
         post_prob = signal.post_prob
-        confidence = signal.confidence
 
-        if self.pricing_mode == "legacy":
-            wang_lambda = wang_fair_value = wang_edge = None
-        else:
-            wang_lambda = signal.wang_lambda
-            wang_fair_value = signal.wang_fair_value
-            wang_edge = signal.wang_edge
+        wang_lambda = signal.wang_lambda
+        wang_fair_value = signal.wang_fair_value
+        wang_edge = signal.wang_edge
 
-            if abs(wang_edge) < self.wang_min_edge:
-                self.log_func("SCAN-SKIP", asset_type, token_id, {
-                    "reason": "wang_edge below minimum",
-                    "pre_prob": round(pre_prob, 4),
-                    "wang_lambda": round(wang_lambda, 4),
-                    "wang_fair_value": round(wang_fair_value, 4),
-                    "wang_edge": round(wang_edge, 4),
-                    "wang_min_edge": self.wang_min_edge,
-                })
-                return None
+        if abs(wang_edge) < self.wang_min_edge:
+            self.log_func("SCAN-SKIP", asset_type, token_id, {
+                "reason": "wang_edge below minimum",
+                "pre_prob": round(pre_prob, 4),
+                "wang_lambda": round(wang_lambda, 4),
+                "wang_fair_value": round(wang_fair_value, 4),
+                "wang_edge": round(wang_edge, 4),
+                "wang_min_edge": self.wang_min_edge,
+            })
+            return None
 
         self.bridge.forecast = float(post_prob)
 
@@ -308,35 +285,17 @@ class SequentialTradingPipeline:
         final_ev = signal.expected_value
         entry_price = float(signal.entry_price)
 
-        # Kelly sizing (trading/kelly.py): kelly_optimal = edge/odds for
-        # whichever side was actually picked, on its cost per share (price
-        # plus fee) — edge is fair - cost, odds are 1 - cost — scaled by
-        # model confidence and kelly_fraction (quarter-Kelly by default).
-        # The max-bet ceiling and daily budget are applied by
-        # Account.reserve() at the risk stage.
-        fair_side = float(post_prob) if side == "YES" else fair_no
-        kelly_edge = fair_side - float(signal.entry_cost)
-        kelly_odds = 1.0 - float(signal.entry_cost)
-
-        kelly_raw_fraction = signal.kelly_size
-        kelly_bet_usd = kelly_bet_size(
-            kelly_edge, kelly_odds, confidence,
-            kelly_fraction=float(self.config.kelly_fraction),
-            bankroll_usd=float(self.config.bankroll_usd),
-        )
-
         # Correlation exposure (see trading/correlation.py): how correlated
         # this candidate is with the currently open book, on average — logged
         # for analysis, not yet a hard sizing input (that's future work).
         correlation_exposure = self.portfolio_manager.correlation_exposure_for(asset_type)
 
         diag = (
-            f"[EV-MATH] mode={self.pricing_mode} raw_p={pre_prob:.3f} "
+            f"[EV-MATH] raw_p={pre_prob:.3f} "
             f"YES(P: {price_yes:.3f}, FV: {float(post_prob):.3f}, EV: {ev_yes:.2f}) | "
             f"NO(P: {price_no:.3f}, FV: {fair_no:.3f}, EV: {ev_no:.2f}) | PICK: {side}"
         )
-        if wang_edge is not None:
-            diag += f" | wang_lambda={wang_lambda:.3f} wang_edge={wang_edge:.3f}"
+        diag += f" | wang_lambda={wang_lambda:.3f} wang_edge={wang_edge:.3f}"
         print(diag)
         self.bridge.terminal_logs.appendleft(diag)
 
@@ -347,8 +306,6 @@ class SequentialTradingPipeline:
             question=question,
             post_prob=float(post_prob),
             pre_prob=pre_prob,
-            kelly_size=float(kelly_raw_fraction),
-            kelly_bet_usd=float(kelly_bet_usd),
             model_used=model_used,
             price_yes=price_yes,
             side=side,
@@ -356,12 +313,10 @@ class SequentialTradingPipeline:
             ev_no=float(ev_no),
             final_ev=float(final_ev),
             entry_price=float(entry_price),
-            pricing_mode=self.pricing_mode,
             wang_lambda=wang_lambda,
             wang_fair_value=wang_fair_value,
             wang_edge=wang_edge,
             strategy_type="model",
-            kelly_fraction_used=float(self.config.kelly_fraction),
             correlation_exposure=float(correlation_exposure),
             spot=(
                 float(live_truth.get("spot_price") or 0.0)
@@ -407,17 +362,14 @@ class SequentialTradingPipeline:
                 "price_no": round(1.0 - candidate.price_yes, 4),
             })
 
-        # The Account caps the Kelly size at the max-bet ceiling and what is
-        # left of today's budget, or refuses it (budget spent, daily trade
-        # count reached).
-        target_bet = candidate.kelly_bet_usd
-        budget = self.account.reserve("crypto", target_bet)
+        # Every entry spends the Stake; the Account caps it at what is left
+        # of today's budget, or refuses it (budget spent, daily trade count
+        # reached).
+        budget = self.account.reserve()
         if isinstance(budget, Refused):
             return self._reject("REJECTED", candidate, {
                 "market_name": candidate.question,
                 "reason": budget.reason,
-                "kelly_size": round(candidate.kelly_size, 4),
-                "kelly_bet_usd": round(candidate.kelly_bet_usd, 4),
                 **budget.detail,
             })
         desired_bet = budget.usd
@@ -473,7 +425,6 @@ class SequentialTradingPipeline:
 
         return approved_bet, {
             "available_cash": available_cash,
-            "target_bet": target_bet,
             "desired_bet": desired_bet,
         }
 
@@ -546,7 +497,7 @@ class SequentialTradingPipeline:
 
         if executed:
             self._record_model_entry(candidate, entry)
-            self.account.record_fill("crypto", float(approved_bet))
+            self.account.record_fill(float(approved_bet))
             account = self.account.refresh()
             total_equity = account.equity
 
@@ -558,13 +509,11 @@ class SequentialTradingPipeline:
                 "ev_yes": round(float(candidate.ev_yes), 4),
                 "ev_no": round(float(candidate.ev_no), 4),
                 "side": candidate.side,
-                "kelly": round(float(candidate.kelly_size), 4),
                 "bet_usd": round(float(approved_bet), 2),
                 **self._analytics_log_fields(candidate),
                 "executed": bool(executed),
                 "total_equity": round(float(total_equity), 4),
                 "max_bet_size_usd": round(float(self.max_bet_size_usd), 2),
-                "target_bet_unclamped": round(float(risk_context.get("target_bet", 0.0)), 2),
                 "target_bet_usd": round(float(approved_bet), 2),
                 "available_cash": round(float(risk_context.get("available_cash", 0.0)), 2),
                 "spent_today": round(float(account.spent_today), 2),

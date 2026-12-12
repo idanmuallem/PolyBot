@@ -5,7 +5,7 @@ from unittest.mock import patch
 import pytest
 from freezegun import freeze_time
 
-from brains.base import calculate_tte, BaseBrain
+from brains.base import calculate_tte
 from brains.crypto import HybridCryptoBrain
 from core.fees import FeeSchedule
 from core.models import MarketData
@@ -54,36 +54,11 @@ def test_unix_timestamp_parsing():
     assert result > 0
 
 
-# ── BaseBrain._calculate_kelly ─────────────────────────────────────────────────
-
-def test_kelly_positive_edge():
-    result = BaseBrain._calculate_kelly(0.7, 0.5)
-    assert result > 0
-
-
-def test_kelly_returns_negative_when_fair_below_market():
-    # _calculate_kelly itself returns negative; evaluate() clips it to 0
-    result = BaseBrain._calculate_kelly(0.3, 0.5)
-    assert result < 0
-
-
-def test_kelly_zero_at_money():
-    assert BaseBrain._calculate_kelly(0.5, 0.5) == 0.0
-
-
-def test_kelly_zero_at_zero_price():
-    assert BaseBrain._calculate_kelly(0.7, 0.0) == 0.0
-
-
-def test_kelly_zero_at_unit_price():
-    assert BaseBrain._calculate_kelly(0.7, 1.0) == 0.0
-
-
 # ── BaseBrain.evaluate ─────────────────────────────────────────────────────────
 
 def test_tradable_above_min_ev():
     # entry_k=1.0 (trust the brain fully -> post_prob == raw probability)
-    # isolates the EV/Kelly/min_ev gate from the market-anchored trust blend
+    # isolates the EV/min_ev gate from the market-anchored trust blend
     # (covered separately in test_pricing_engine.py).
     brain = HybridCryptoBrain()
     market = _make_market(price=0.50)
@@ -93,7 +68,6 @@ def test_tradable_above_min_ev():
         )
     # EV = (0.80 - 0.50) / 0.50 = 0.60 > 0.30
     assert signal.is_tradable is True
-    assert signal.kelly_size > 0
     assert signal.post_prob == pytest.approx(0.80)
 
 
@@ -230,7 +204,7 @@ def test_raw_fair_value_preserved():
     (FeeSchedule(0.0), 0.50, 0.70, "YES", 0.50),
     (None, 0.50, 0.70, "YES", 0.5075),              # unknown: rate 0.03 assumed
 ])
-def test_ev_and_kelly_use_the_price_plus_the_fee(schedule, price_yes, fair, side, cost):
+def test_ev_uses_the_price_plus_the_fee(schedule, price_yes, fair, side, cost):
     market = replace(_make_market(price=price_yes), fee_schedule=schedule)
 
     with patch.object(HybridCryptoBrain, "_calculate_probability", return_value=fair):
@@ -239,6 +213,5 @@ def test_ev_and_kelly_use_the_price_plus_the_fee(schedule, price_yes, fair, side
     fair_side = fair if side == "YES" else 1.0 - fair
     assert signal.side == side
     assert signal.expected_value == pytest.approx(fair_side / cost - 1.0)
-    assert signal.kelly_size == pytest.approx((fair_side - cost) / (1.0 - cost))
     assert signal.entry_cost == pytest.approx(cost)
     assert signal.entry_price == pytest.approx(price_yes if side == "YES" else 1.0 - price_yes)
