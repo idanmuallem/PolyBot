@@ -1,5 +1,5 @@
-"""Gate.can_enter: one entry-eligibility check for model markets and
-arbitrage baskets, backed by Ledger holdings and the post-exit cooldown."""
+"""Gate.can_enter: the entry-eligibility check for a market, backed by
+Ledger holdings and the post-exit cooldown."""
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -170,64 +170,12 @@ def test_buy_exit_rebuy_churn_is_refused_until_the_cooldown_ends(ledger):
         assert isinstance(gate.can_enter(_market()), Ok)
 
 
-# ── Arbitrage baskets ────────────────────────────────────────────────────────
+# ── Legacy holdings ──────────────────────────────────────────────────────────
 
-def _leg(i, side="YES"):
-    market = _market(yes=f"leg{i}", no=f"leg{i}_no", condition_id=f"0xleg{i}")
-    return SimpleNamespace(market=market, side=side)
+def test_a_holding_tagged_with_the_retired_arbitrage_strategy_still_blocks_entry(ledger):
+    _buy(ledger, "tok1", "YES", strategy="arbitrage")
 
-
-def test_unheld_basket_buys_every_leg(ledger):
-    legs = [_leg(0), _leg(1), _leg(2)]
-
-    decision = Gate(ledger).can_enter(legs)
-
-    assert isinstance(decision, Ok)
-    assert list(decision.legs) == legs
-    assert decision.held == ()
-
-
-def test_fully_held_basket_is_refused(ledger):
-    """Regression: the in-memory filled-groups guard reset on restart and a
-    redeploy re-bought every basket it held."""
-    for i in range(3):
-        _buy(ledger, f"leg{i}", "YES", condition_id=f"0xleg{i}", strategy="arbitrage")
-
-    decision = Gate(ledger).can_enter([_leg(0), _leg(1), _leg(2)])
-
-    assert decision.reason == "already_owned_in_portfolio"
-
-
-def test_partly_held_basket_buys_only_the_missing_legs(ledger):
-    legs = [_leg(0), _leg(1), _leg(2)]
-    _buy(ledger, "leg0", "YES", condition_id=None, shares=2.0, price=0.30, strategy="arbitrage")
-
-    decision = Gate(ledger).can_enter(legs)
-
-    assert isinstance(decision, Ok)
-    assert list(decision.legs) == legs[1:]
-    [(held_leg, holding)] = decision.held
-    assert held_leg is legs[0]
-    assert (holding.shares, holding.entry_price) == (2.0, 0.30)
-
-
-def test_basket_with_a_leg_held_on_the_opposite_side_is_refused(ledger):
-    """Holding a leg market's other side means the basket can't be completed
-    without holding both sides of one market."""
-    _buy(ledger, "leg1_no", "NO", condition_id="0xleg1")
-
-    decision = Gate(ledger).can_enter([_leg(0), _leg(1)])
-
-    assert decision.reason == "already_owned_in_portfolio"
-
-
-def test_basket_with_a_missing_leg_in_cooldown_is_refused(ledger):
-    gate = Gate(ledger)
-    _sold(gate, "leg1")
-
-    decision = gate.can_enter([_leg(0), _leg(1)])
-
-    assert decision.reason == "exit_cooldown"
+    assert Gate(ledger).can_enter(_market()).reason == "already_owned_in_portfolio"
 
 
 # ── can_exit: exit attempt cap ───────────────────────────────────────────────

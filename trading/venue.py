@@ -23,7 +23,7 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol, Sequence
+from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence
 
 from core.fees import FeeSchedule
 from core.models import Position
@@ -75,17 +75,6 @@ class MarketRef:
             condition_id=_opt_str(getattr(market, "condition_id", None)),
             slug=_opt_str(getattr(market, "slug", None)),
             fee_schedule=getattr(market, "fee_schedule", None),
-        )
-
-    @classmethod
-    def from_leg(cls, leg: Mapping[str, Any]) -> "MarketRef":
-        """From an arbitrage-leg dict ({token_id, no_token_id, condition_id, slug, ...})."""
-        return cls(
-            yes_token_id=str(leg["token_id"]),
-            no_token_id=_opt_str(leg.get("no_token_id")),
-            condition_id=_opt_str(leg.get("condition_id")),
-            slug=_opt_str(leg.get("slug")),
-            fee_schedule=leg.get("fee_schedule"),
         )
 
 
@@ -146,16 +135,6 @@ def bid_average(bids: Sequence[tuple], shares: float, min_price: float) -> float
     if shares <= 0:
         return float(min_price)
     return (proceeds + left * min_price) / float(shares)
-
-
-@dataclass(frozen=True)
-class FillReasons:
-    """The reasons an arbitrage basket's rows give, per venue. Live keeps the
-    CLOB path's historic names (the hunt_history backfill reads
-    `all_legs_filled` as a live fill); paper keeps its limit-order ones."""
-
-    not_filled: str = "limit_order_not_filled"
-    all_filled: str = "all_legs_filled_via_limit_order"
 
 
 @dataclass(frozen=True)
@@ -284,7 +263,6 @@ class Venue(Protocol):
     """
 
     name: str  # "paper" or "live": the Ledger's venue tag
-    fill_reasons: FillReasons  # reasons for arbitrage basket rows
     # True where resolve_closed_markets() pays out positions in resolved
     # markets (paper). False where they settle on-chain without the venue
     # (live: no automated redemption), so a position the engine gives up

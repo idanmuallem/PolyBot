@@ -22,7 +22,7 @@ from eth_utils import to_checksum_address
 from core.fees import fee_schedule_or_assumed
 from core.models import Position
 from trading.venue import (
-    FillReasons, LimitOrder, MarketRef, PositionsUnavailable, SellFill, bid_average,
+    LimitOrder, MarketRef, PositionsUnavailable, SellFill, bid_average,
     log_placement_failed, normalize_side, whole_cent_shares,
 )
 
@@ -106,7 +106,6 @@ class ClobVenue:
     """Venue adapter for real trading on the Polymarket CLOB."""
 
     name = "live"
-    fill_reasons = FillReasons(not_filled="insufficient_liquidity", all_filled="all_legs_filled")
     settles_resolutions = False
     snapshots_equity = False
     fills_and_kills = False

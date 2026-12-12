@@ -1,7 +1,6 @@
 """Account budget: reserve(strategy, usd) -> Approved | Refused, the daily
 and per-strategy spend limits, one trade counter (global + per strategy),
-the daily reset and the max-bet ceiling. Model ("crypto") and arbitrage
-trades go through the same calls."""
+the daily reset and the max-bet ceiling."""
 from datetime import datetime, timezone
 
 import pytest
@@ -112,24 +111,11 @@ def test_global_trade_count_caps_a_generous_strategy_allowance():
     assert decision.detail["trades_today"] == 2
 
 
-def test_a_basket_reserves_all_its_trades_at_once():
-    """An arbitrage basket of n legs is n trades: refused whole if they
-    don't all fit."""
-    account = _account(crypto_max_daily_trades=3, daily_limit_usd=100.0,
-                       crypto_daily_limit_usd=100.0)
-    account.record_fill("crypto", 1.0)
-
-    assert isinstance(account.reserve("crypto", 2.0, trades=2), Approved)
-    refused = account.reserve("crypto", 3.0, trades=3)
-    assert isinstance(refused, Refused)
-    assert refused.reason == "daily_trade_limit_would_be_exceeded"
-
-
 def test_max_bet_ceiling_applies_per_trade():
     account = _account(daily_limit_usd=100.0, crypto_daily_limit_usd=100.0)
 
-    assert account.reserve("crypto", 4.0, trades=4).usd == pytest.approx(4.0)
-    assert account.reserve("crypto", 20.0, trades=4).usd == pytest.approx(12.0)
+    assert account.reserve("crypto", 2.0).usd == pytest.approx(2.0)
+    assert account.reserve("crypto", 20.0).usd == pytest.approx(3.0)
 
 
 # ── Daily reset ──────────────────────────────────────────────────────────────
@@ -233,11 +219,12 @@ def test_a_restarted_account_resumes_todays_trade_counts_from_the_ledger(tmp_pat
     _spend(ledger, "crypto", 1.0, "2026-10-21 09:00:00")
     _spend(ledger, "arbitrage", 1.0, "2026-10-21 09:30:00")
 
-    account = _restarted_account(ledger, crypto_max_daily_trades=1, max_daily_trades=3)
+    account = _restarted_account(ledger, crypto_max_daily_trades=1, max_daily_trades=2)
     account.daily_reset(datetime(2026, 10, 21, 15, 0, tzinfo=timezone.utc))
 
     assert account.reserve("crypto", 1.0).reason == "daily_trade_limit_would_be_exceeded"
-    assert account.reserve("arbitrage", 2.0, trades=2).reason == "global_daily_trade_limit_would_be_exceeded"
+    # The old arbitrage row still counts toward the account-wide total.
+    assert account.reserve("model", 1.0).reason == "global_daily_trade_limit_would_be_exceeded"
 
 
 def test_the_first_refresh_keeps_the_restored_spend(tmp_path):

@@ -1,7 +1,6 @@
 """The Gate: the single owner of "may I enter / exit this market?".
 
-`can_enter(market)` for a model entry and `can_enter(legs)` for an
-arbitrage basket both answer Ok or Skip(reason), from the same two facts:
+`can_enter(market)` answers Ok or Skip(reason) from two facts:
 
 - holdings in the Ledger (so the answer survives restarts), on either side
   of the market, matched by YES/NO token and by (condition_id, side);
@@ -27,10 +26,7 @@ from trading.venue import MarketRef, normalize_side
 
 @dataclass(frozen=True)
 class Ok:
-    """Entry allowed. For a basket, `legs` are the legs still to buy and
-    `held` pairs each already-held leg with its Ledger holding."""
-    legs: tuple = ()
-    held: tuple = ()
+    """Entry allowed."""
 
     def __bool__(self) -> bool:
         return True
@@ -87,12 +83,7 @@ class Gate:
 
     # ------------------------------------------------------------------
 
-    def can_enter(self, target: Any) -> Ok | Skip:
-        if isinstance(target, (list, tuple)):
-            return self._can_enter_legs(list(target))
-        return self._can_enter_market(target)
-
-    def _can_enter_market(self, market) -> Ok | Skip:
+    def can_enter(self, market: Any) -> Ok | Skip:
         ref = MarketRef.from_market(market)
         holdings = self._Holdings(self._open_holdings())
         if holdings.on_market(ref) is not None:
@@ -108,30 +99,6 @@ class Gate:
             if until is not None:
                 return Skip(EXIT_COOLDOWN, {"until": str(until)})
         return None
-
-    def _can_enter_legs(self, legs: list) -> Ok | Skip:
-        """A basket may be entered while at least one leg is missing. Legs
-        already held on their own side are reported, not re-bought; a leg
-        whose market is held on the other side, or is cooling down after an
-        exit, refuses the whole basket (it could never be completed)."""
-        holdings = self._Holdings(self._open_holdings())
-        missing, held = [], []
-        for leg in legs:
-            ref = MarketRef.from_market(leg.market)
-            side = normalize_side(leg.side)
-            own = holdings.on_side(ref, side)
-            if own is not None:
-                held.append((leg, own))
-                continue
-            if holdings.on_side(ref, "NO" if side == "YES" else "YES") is not None:
-                return Skip(ALREADY_OWNED)
-            cooling = self._cooldown(ref)
-            if cooling is not None:
-                return cooling
-            missing.append(leg)
-        if legs and not missing:
-            return Skip(ALREADY_OWNED)
-        return Ok(legs=tuple(missing), held=tuple(held))
 
     # ------------------------------------------------------------------
 

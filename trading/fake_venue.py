@@ -35,7 +35,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 from core.fees import fee_schedule_or_assumed
 from core.models import Position
 from trading.venue import (
-    FillReasons, LimitOrder, MarketRef, PositionsUnavailable, Resolution, log_paper_buy,
+    LimitOrder, MarketRef, PositionsUnavailable, Resolution, log_paper_buy,
     log_paper_sell, log_placement_failed, most_fee_on_buy, normalize_side, report_resolution,
     SellFill,
 )
@@ -52,7 +52,6 @@ class _Resting:
     price: float
     filled: float = 0.0
     open: bool = True
-    arbitrage: bool = False      # placed with place_limit_buy()
     at_poll: float = 0.0         # shares that match at the next poll
     at_cancel: float = 0.0       # shares that match as the cancel arrives
     cancelled_by_exchange: bool = False
@@ -64,12 +63,10 @@ class _Holding:
     side: str
     shares: float
     cost: float
-    arbitrage: bool = False
 
 
 class FakeVenue:
     name = "paper"
-    fill_reasons = FillReasons()
     settles_resolutions = True
     snapshots_equity = True
     fills_and_kills = True
@@ -143,7 +140,7 @@ class FakeVenue:
         if not resting.open:
             return
         shares = min(float(shares), resting.shares - resting.filled)
-        self._add_holding(resting.market, resting.side, shares, shares * resting.price, resting.arbitrage)
+        self._add_holding(resting.market, resting.side, shares, shares * resting.price)
         self._cash -= shares * resting.price
         resting.filled += shares
         if resting.filled >= resting.shares - 1e-9:
@@ -195,7 +192,7 @@ class FakeVenue:
         log_paper_buy(log_func, market.token_for(side), normalize_side(side), usd, price)
         if self._rest_buys:
             return self._rest_buy(market, side, float(usd), price)
-        return self._fill_buy(market, side, float(usd), max_price=None, arbitrage=False) > 0
+        return self._fill_buy(market, side, float(usd), max_price=None, limit_order=False) > 0
 
     def sell(self, token_id: str, shares: float, price=None, log_func=None, min_price=None):
         log_paper_sell(log_func, str(token_id), shares, price)
@@ -243,7 +240,7 @@ class FakeVenue:
             self._resting[order_id] = _Resting(
                 market=market, side=normalize_side(side),
                 shares=float(shares) if shares else float(usd) / float(limit_price),
-                price=float(limit_price), arbitrage=True, at_poll=at_poll, at_cancel=at_cancel,
+                price=float(limit_price), at_poll=at_poll, at_cancel=at_cancel,
             )
         else:
             order_id = next(self._order_ids)
@@ -260,7 +257,7 @@ class FakeVenue:
         for order_id, pending in list(self._pending.items()):
             filled = self._fill_buy(
                 pending["market"], pending["side"], pending["usd"],
-                max_price=pending["limit_price"], arbitrage=True,
+                max_price=pending["limit_price"], limit_order=True,
             )
             if filled > 0:
                 del self._pending[order_id]
@@ -337,20 +334,19 @@ class FakeVenue:
         )
         return LimitOrder(id=order_id, token_id=token)
 
-    def _add_holding(self, market: MarketRef, side: str, shares: float, usd: float, arbitrage: bool) -> None:
+    def _add_holding(self, market: MarketRef, side: str, shares: float, usd: float) -> None:
         token = market.token_for(side)
         holding = self._holdings.get(token)
         if holding is None:
             self._holdings[token] = _Holding(
-                market=market, side=normalize_side(side), shares=shares, cost=usd, arbitrage=arbitrage,
+                market=market, side=normalize_side(side), shares=shares, cost=usd,
             )
         else:
             holding.shares += shares
             holding.cost += usd
-            holding.arbitrage = holding.arbitrage or arbitrage
 
     def _fill_buy(
-        self, market: MarketRef, side: str, usd: float, max_price: Optional[float], arbitrage: bool,
+        self, market: MarketRef, side: str, usd: float, max_price: Optional[float], limit_order: bool,
     ) -> float:
         token = market.token_for(side)
         price = self._prices.get(token)
@@ -362,10 +358,10 @@ class FakeVenue:
         if usd < MIN_ORDER_USD or usd + most_fee_on_buy(schedule, usd) > self._cash + 1e-9:
             return 0.0
         shares = usd / price
-        if arbitrage and token in self._depth:
+        if limit_order and token in self._depth:
             shares = min(shares, self._depth[token])
             usd = shares * price
         self._cash -= usd + schedule.fee(price, shares)
-        self._add_holding(market, side, shares, usd, arbitrage)
+        self._add_holding(market, side, shares, usd)
         self.fills.append(("buy", token, shares, usd))
         return shares

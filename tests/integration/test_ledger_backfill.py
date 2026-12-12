@@ -152,45 +152,12 @@ def _arbitrage_rows(ts, group_id, reason="all_legs_filled_via_limit_order"):
     ]
 
 
-def test_arbitrage_legs_are_backfilled_once_per_filled_leg_with_their_group(db):
+def test_retired_arbitrage_log_rows_are_not_replayed(db):
     _seed(db, _arbitrage_rows("2026-09-03 12:00:00", "grp1"))
 
     sw.init_db(db)
 
-    ledger = Ledger(db)
-    holdings = {h.token_id: h for h in ledger.open_positions()}
-    assert set(holdings) == {"legA", "legB_no"}
-    assert holdings["legA"].strategy == "arbitrage"
-    assert holdings["legA"].group_id == "grp1"
-    assert holdings["legA"].venue == "paper"
-    assert holdings["legA"].entry_price == pytest.approx(0.45)
-    assert holdings["legB_no"].side == "NO"
-    assert holdings["legB_no"].shares == pytest.approx(25.0)
-    assert len(ledger.transactions()) == 2
-
-
-def test_live_arbitrage_fill_tags_its_legs_live(db):
-    _seed(db, _arbitrage_rows("2026-09-03 12:00:00", "grp1", reason="all_legs_filled"))
-
-    sw.init_db(db)
-
-    assert {h.venue for h in Ledger(db).open_positions()} == {"live"}
-
-
-def test_arbitrage_unwind_sale_closes_the_leg(db):
-    _seed(db, _arbitrage_rows("2026-09-03 12:00:00", "grp1") + [
-        ("2026-09-03 12:00:05", "DRY-RUN-SELL", "Portfolio", "legB_no",
-         {"message": "[DRY-RUN] Would SELL", "price": 0.40, "shares": 5.0}),
-    ])
-
-    sw.init_db(db)
-
-    ledger = Ledger(db)
-    assert ledger.holding("legB_no").shares == pytest.approx(20.0)
-    sale = ledger.transactions()[0]
-    assert sale["kind"] == "SELL"
-    assert sale["reason"] == "ARBITRAGE-UNWIND"
-    assert sale["group_id"] == "grp1"
+    assert Ledger(db).transactions() == []
 
 
 def _sell_rows(ts, token, price, shares, initial_price, reason="TAKE-PROFIT", sold=True,
@@ -312,7 +279,7 @@ def test_backfill_runs_once_across_repeated_inits(db):
     sw.init_db(db)
 
     assert Ledger(db).transactions() == first
-    assert len(first) == 5
+    assert len(first) == 3
 
 
 def test_interrupted_backfill_commits_nothing_and_completes_on_next_init(db, monkeypatch):
@@ -323,13 +290,13 @@ def test_interrupted_backfill_commits_nothing_and_completes_on_next_init(db, mon
     calls = {"n": 0}
     real_record_entry = Ledger.record_entry
 
-    def crash_on_third_entry(self, **kw):
+    def crash_on_second_entry(self, **kw):
         calls["n"] += 1
-        if calls["n"] == 3:
+        if calls["n"] == 2:
             raise RuntimeError("container stopped mid-backfill")
         return real_record_entry(self, **kw)
 
-    monkeypatch.setattr(Ledger, "record_entry", crash_on_third_entry)
+    monkeypatch.setattr(Ledger, "record_entry", crash_on_second_entry)
     sw.init_db(db)  # must not raise: the process still starts
     with sqlite3.connect(db) as conn:
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -338,7 +305,7 @@ def test_interrupted_backfill_commits_nothing_and_completes_on_next_init(db, mon
     monkeypatch.setattr(Ledger, "record_entry", real_record_entry)
     sw.init_db(db)
 
-    assert len(Ledger(db).transactions()) == 5
+    assert len(Ledger(db).transactions()) == 3
 
 
 def test_history_already_in_the_ledger_is_not_backfilled_again(db):

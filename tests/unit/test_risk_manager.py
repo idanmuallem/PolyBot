@@ -323,15 +323,14 @@ def test_healthy_wang_edge_does_not_trigger_exit(ledger):
     assert "WANG-EDGE-DECAY" not in log_levels
 
 
-# ── manage_portfolio: ENABLE_ARBITRAGE gate ───────────────────────────────────
+# ── manage_portfolio: retired arbitrage positions ─────────────────────────────
 
-def test_arbitrage_position_skipped_entirely_when_disabled(ledger):
-    """With ENABLE_ARBITRAGE=False, an arbitrage-tagged position must not be
-    touched by manage_portfolio() at all -- not exited, not even stashed into
-    position_analytics -- while a crypto position in the same book is still
-    handled normally in the same loop."""
+def test_legacy_arbitrage_position_is_skipped_entirely(ledger):
+    """A position tagged with the retired "arbitrage" strategy (old
+    databases) must not be touched by manage_portfolio() at all -- not
+    exited, not even stashed into position_analytics -- while a crypto
+    position in the same book is still handled normally in the same loop."""
     pm, bridge, executor = _make_pm(ledger=ledger)
-    pm.enable_arbitrage = False
 
     arb_pos = _pos(pnl_ratio=0.99, token_id="arb_tok")        # would hit TAKE-PROFIT if processed
     crypto_pos = _pos(pnl_ratio=0.25, token_id="crypto_tok")  # genuinely hits TAKE-PROFIT

@@ -11,7 +11,8 @@ Three tables:
               a market resolution (RESOLVED) or an unconfirmed expiry
               (EXPIRED), or a live entry order that never filled
               (UNFILLED). Every row is tagged with venue (paper | live) and
-              strategy tag (crypto | arbitrage).
+              strategy tag (crypto; old
+              databases also hold the retired "arbitrage").
   sell_orders — one row per sell order accepted but not yet read (live),
               until what it sold is known (see trading/sell_orders.py).
 
@@ -99,6 +100,8 @@ _SCHEMA = (
 
 # Columns added after a table first shipped: (table, column, type). Added by
 # init_schema to databases created before them.
+# The group_id columns are no longer read or written; they stay so old
+# databases keep their shape.
 _ADDED_COLUMNS = (
     ("positions", "group_id", "TEXT"),
     ("trades", "group_id", "TEXT"),
@@ -123,7 +126,6 @@ class Holding:
     post_prob: Optional[float]
     wang_edge: Optional[float]
     opened_at: str
-    group_id: Optional[str] = None  # arbitrage basket the leg belongs to
     # The entry's resting order while what it filled is still unknown (a
     # live buy is a GTC limit order); None once settled, or for a fill.
     order_id: Optional[str] = None
@@ -204,12 +206,10 @@ class Ledger:
         price: float, venue: str, strategy: str, asset_type: Optional[str] = None,
         market_name: Optional[str] = None, pre_prob: Optional[float] = None,
         post_prob: Optional[float] = None, wang_edge: Optional[float] = None,
-        group_id: Optional[str] = None, order_id: Optional[str] = None,
+        order_id: Optional[str] = None,
         order_cancelled: bool = False, at: Optional[str] = None,
     ) -> int:
-        """Record an entry fill. Returns the position id. group_id ties an
-        arbitrage leg to its basket; the position's later sales and its
-        resolution inherit it. order_id is the entry's resting order, when
+        """Record an entry fill. Returns the position id. order_id is the entry's resting order, when
         the venue's buy rests on the book instead of filling at once; see
         settle_entry_order(); order_cancelled says the venue already
         acknowledged cancelling it. `at` overrides the recorded time
@@ -219,19 +219,19 @@ class Ledger:
         with self._connect() as conn:
             cur = conn.execute(
                 "INSERT INTO positions (venue, strategy, token_id, condition_id, side, asset_type, "
-                "market_name, shares, entry_price, pre_prob, post_prob, wang_edge, group_id, order_id, "
-                "order_cancelled, opened_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "market_name, shares, entry_price, pre_prob, post_prob, wang_edge, order_id, "
+                "order_cancelled, opened_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (venue, strategy, str(token_id), condition_id, side, asset_type, market_name,
-                 float(shares), float(price), pre_prob, post_prob, wang_edge, group_id,
+                 float(shares), float(price), pre_prob, post_prob, wang_edge,
                  (str(order_id) if order_id is not None else None), int(bool(order_cancelled)), ts),
             )
             position_id = int(cur.lastrowid)
             conn.execute(
                 "INSERT INTO trades (timestamp, venue, strategy, kind, position_id, token_id, "
-                "condition_id, side, market_name, shares, price, amount_usd, entry_price, group_id) "
-                "VALUES (?, ?, ?, 'BUY', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "condition_id, side, market_name, shares, price, amount_usd, entry_price) "
+                "VALUES (?, ?, ?, 'BUY', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (ts, venue, strategy, position_id, str(token_id), condition_id, side, market_name,
-                 float(shares), float(price), float(shares) * float(price), float(price), group_id),
+                 float(shares), float(price), float(shares) * float(price), float(price)),
             )
         return position_id
 
@@ -404,11 +404,9 @@ class Ledger:
 
             position_id = None
             condition_id = None
-            group_id = None
             if row is not None:
                 position_id = int(row["id"])
                 condition_id = row["condition_id"]
-                group_id = row["group_id"]
                 entry_price = float(row["entry_price"])
                 side = row["side"]
                 strategy = row["strategy"]
@@ -436,14 +434,14 @@ class Ledger:
             cur = conn.execute(
                 "INSERT INTO trades (timestamp, venue, strategy, kind, reason, position_id, token_id, "
                 "condition_id, side, market_name, shares, price, amount_usd, entry_price, "
-                "realized_pnl, confirmed, group_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "realized_pnl, confirmed) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (ts, venue, strategy or "crypto", kind, reason, position_id, str(token_id),
                  condition_id, (str(side).upper() if side else None), market_name, shares,
                  (float(price) if price is not None else None),
                  (float(price) * shares if price is not None else None),
                  (float(entry_price) if entry_price is not None else None),
-                 realized, int(bool(confirmed)), group_id),
+                 realized, int(bool(confirmed))),
             )
             return int(cur.lastrowid)
 
@@ -626,7 +624,6 @@ class Ledger:
                 "side": r["side"], "market_name": r["market_name"], "price": r["price"],
                 "shares": r["shares"], "amount_usd": r["amount_usd"],
                 "pnl_per_share": pnl_per_share, "confirmed": bool(r["confirmed"]),
-                "group_id": r["group_id"],
             })
         return out
 
@@ -657,6 +654,6 @@ def _holding(row) -> Holding:
         shares=float(row["shares"]), entry_price=float(row["entry_price"]),
         venue=row["venue"], strategy=row["strategy"], asset_type=row["asset_type"],
         market_name=row["market_name"], pre_prob=row["pre_prob"], post_prob=row["post_prob"],
-        wang_edge=row["wang_edge"], opened_at=row["opened_at"], group_id=row["group_id"],
+        wang_edge=row["wang_edge"], opened_at=row["opened_at"],
         order_id=row["order_id"], order_cancelled=bool(row["order_cancelled"]),
     )
