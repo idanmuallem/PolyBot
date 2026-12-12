@@ -52,6 +52,9 @@ logger = logging.getLogger(__name__)
 CLOB_HOST = "https://clob.polymarket.com"
 POLYGON_CHAIN_ID = 137
 DATA_API_POSITIONS_URL = "https://data-api.polymarket.com/positions?user={user}"
+# Order statuses that say the CLOB itself took the order off the book. EXPIRED
+# is not in the documented list; it is here so an expired order can't stick.
+_CANCELLED_STATUSES = frozenset({"CANCELED", "CANCELED_MARKET_RESOLVED", "EXPIRED"})
 
 
 class ClobUnavailable(RuntimeError):
@@ -306,11 +309,7 @@ class ClobVenue:
         for one round-trip per order per poll."""
         filled: Dict[Any, float] = {}
         for order in orders:
-            try:
-                status = self.client.get_order(order.id)
-            except Exception as exc:
-                logger.warning(f"get_order failed for {order.id}: {exc}")
-                continue
+            status = self._read_order(order.id)
             keys = ("size_matched", "matched_size", "sizeMatched", "filled_size", "filledSize")
             # A status without a matched size (an error body) is unread, not zero.
             if (isinstance(status, dict) and str(status.get("status", "")).lower() != "delayed"
@@ -325,20 +324,24 @@ class ClobVenue:
         return order.details["fee_schedule"].fee(order.details["limit_price"], shares)
 
     def cancel_limit_order(self, order: LimitOrder, log_func: Optional[Callable] = None) -> bool:
-        """Cancel a resting order. False when the call failed or the CLOB
-        answered that it did not cancel it (not_canceled: already matched,
-        unknown, ...). CANCEL (with the CLOB's response) or CANCEL-ERROR
-        rows go to log_func, keyed by order id."""
+        """Cancel a resting order. When the call fails or the CLOB answers
+        that it did not cancel it (not_canceled), the order's status decides:
+        True if it is already cancelled (by the exchange when its market
+        resolved, say), False otherwise or when the status can't be read.
+        CANCEL (with the CLOB's response) or CANCEL-ERROR rows go to
+        log_func, keyed by order id."""
         log = log_func or _no_log
         try:
             resp = self.client.cancel(order.id)
         except Exception as exc:
             logger.warning(f"[LIVE] Cancel failed for order {order.id}: {exc}")
             log("CANCEL-ERROR", "Portfolio", str(order.id), {"reason": "cancel_failed", "error": str(exc)})
-            return False
+            return self._already_cancelled(order)
         log("CANCEL", "Portfolio", str(order.id), {"response": resp})
         not_canceled = resp.get("not_canceled") if isinstance(resp, dict) else None
-        return not (not_canceled and str(order.id) in {str(k) for k in not_canceled})
+        if not_canceled and str(order.id) in {str(k) for k in not_canceled}:
+            return self._already_cancelled(order)
+        return True
 
     def resolve_closed_markets(
         self,
@@ -350,6 +353,21 @@ class ClobVenue:
         return 0
 
     # -- internals ----------------------------------------------------------
+
+    def _read_order(self, order_id: Any) -> Any:
+        """The CLOB's record of one order, or None if reading it raised."""
+        try:
+            return self.client.get_order(order_id)
+        except Exception as exc:
+            logger.warning(f"get_order failed for {order_id}: {exc}")
+            return None
+
+    def _already_cancelled(self, order: LimitOrder) -> bool:
+        record = self._read_order(order.id)
+        if not isinstance(record, dict):
+            return False
+        status = str(record.get("status") or "").upper().removeprefix("ORDER_STATUS_")
+        return status in _CANCELLED_STATUSES
 
     def _bids(self, token_id: str) -> Optional[List[tuple]]:
         """The book's bids [(price, size)], or None if it can't be read."""
