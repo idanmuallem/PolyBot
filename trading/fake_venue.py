@@ -297,14 +297,13 @@ class FakeVenue:
 
     def resolve_closed_markets(
         self,
-        resolve_arbitrage: bool = True,
         log_func: Optional[Callable] = None,
         on_resolved: Optional[Callable[[dict], Any]] = None,
     ) -> int:
         resolved = 0
         for token, holding in list(self._holdings.items()):
             winner = self._winners.get(holding.market)
-            if winner is None or (holding.arbitrage and not resolve_arbitrage):
+            if winner is None:
                 continue
             payout_price = 1.0 if holding.side == winner else 0.0
             payout = holding.shares * payout_price

@@ -513,9 +513,6 @@ class PortfolioManager:
         which sqlite3 refuses, failing every resolution (28c7637). The
         blocking network calls this makes are accepted the same way other
         blocking calls are in this sequential loop.
-
-        resolve_arbitrage=self.enable_arbitrage (fixed False): leftover
-        arbitrage positions are not resolved here.
         """
         now = time.time()
         if now - self._last_resolve_check_at < 900.0:
@@ -524,7 +521,6 @@ class PortfolioManager:
         for venue in self._venues().values():
             try:
                 venue.resolve_closed_markets(
-                    resolve_arbitrage=self.enable_arbitrage,
                     log_func=log_func,
                     on_resolved=lambda resolved, name=venue.name: self._record_resolution(resolved, name),
                 )

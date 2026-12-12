@@ -327,14 +327,11 @@ class PaperVenue:
 
     def resolve_closed_markets(
         self,
-        resolve_arbitrage: bool = True,
         log_func: Optional[Callable] = None,
         on_resolved: Optional[Callable[[dict], Any]] = None,
     ) -> int:
         """Settle paper positions in closed markets. Returns count resolved.
 
-        resolve_arbitrage=False is the ENABLE_ARBITRAGE kill switch: markets
-        whose position came from place_limit_buy() are skipped entirely.
         Each settled position goes to log_func/on_resolved via
         report_resolution() (trading/venue.py).
         """
@@ -345,10 +342,7 @@ class PaperVenue:
                 (p.market_condition_id, p.outcome): float(p.shares)
                 for p in self.engine.db.get_open_positions()
             }
-            if resolve_arbitrage:
-                results = self.engine.resolve_all()
-            else:
-                results = self._resolve_non_arbitrage_closed_markets()
+            results = self.engine.resolve_all()
         except Exception as exc:
             logger.warning(f"[PAPER] resolve_all failed: {exc}")
             return 0
@@ -449,31 +443,6 @@ class PaperVenue:
             realized_pnl=float(position.realized_pnl or 0.0),
         )
 
-    def _resolve_non_arbitrage_closed_markets(self) -> list:
-        """Engine.resolve_all()'s closed-market loop, minus any market whose
-        position is tagged arbitrage. Reaches into engine.db/engine.api:
-        there's no narrower public Engine method for this."""
-        arbitrage_slugs = {
-            self._token_map[tok][0]
-            for tok in self._arbitrage_tokens
-            if tok in self._token_map
-        }
-
-        seen_markets = set()
-        results = []
-        for pos in self.engine.db.get_open_positions():
-            if pos.market_condition_id in seen_markets:
-                continue
-            if pos.market_slug in arbitrage_slugs or pos.market_condition_id in arbitrage_slugs:
-                continue
-            try:
-                market = self.engine.api.get_market(pos.market_slug)
-                if market.closed:
-                    seen_markets.add(pos.market_condition_id)
-                    results.extend(self.engine.resolve_market(pos.market_slug))
-            except Exception:
-                continue  # transient -- retry on next call, same as resolve_all()
-        return results
 
     def _load_token_map(self) -> None:
         if not self._token_map_path.exists():

@@ -104,8 +104,7 @@ class TestRestartPersistence:
 
         restarted = _restart(tmp_path, stub)
 
-        assert restarted.resolve_closed_markets(resolve_arbitrage=False) == 0
-        assert restarted.resolve_closed_markets(resolve_arbitrage=True) == 1
+        assert restarted.resolve_closed_markets() == 1
 
     def test_legacy_token_map_format_still_loads(self, tmp_path):
         venue, stub = make_paper_venue(tmp_path, 1000.0)

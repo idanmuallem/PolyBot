@@ -345,7 +345,6 @@ class ClobVenue:
 
     def resolve_closed_markets(
         self,
-        resolve_arbitrage: bool = True,
         log_func: Optional[Callable] = None,
         on_resolved: Optional[Callable[[dict], Any]] = None,
     ) -> int:
