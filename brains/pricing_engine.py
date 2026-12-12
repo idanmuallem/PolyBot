@@ -37,13 +37,12 @@ Entry-side pricing history (BaseBrain.evaluate()):
      bug that pushed the real output range AWAY from 0.5;
   2. then logit_shrink() (proportional shrink toward 0.5) - fixed the
      monotonicity bug but still manufactured a spurious YES edge on cheap
-     markets even when the brain agreed with the market (docs/reports/A1_TRADE_RATE_FINDINGS.md);
+     markets even when the brain agreed with the market;
   3. now market_anchored_shrink() - interpolates between market and brain in
      logit space, so agreement yields zero edge and entry_k is a true
      "trust the brain vs defer to market" dial.
 wang_transform() and logit_shrink() are retained only as reference/test
 implementations documenting (1) and (2); no production path calls them.
-See docs/reports/PHASE1_FINDINGS.md, docs/reports/A1_TRADE_RATE_FINDINGS.md and scripts/loop/PROGRESS.md.
 """
 import math
 
@@ -72,8 +71,7 @@ def wang_transform(p_true: float, lam: float) -> float:
     constant probit-space shift is only "toward 0.5" on one side of a lambda-
     dependent crossover point. For lam < 0, inputs with p_true > Phi(-lam)
     actually get pushed AWAY from 0.5, not toward it - see
-    test_pricing_engine.py's characterization test and
-    scripts/phase3_validation.py.
+    test_pricing_engine.py's characterization test.
 
     lam < 0 pulls p_true toward 0.5 for most of [0, 1] (risk-averse); lam > 0
     pushes it away for most of [0, 1]; lam == 0.0 is an exact passthrough.
@@ -133,8 +131,7 @@ def market_anchored_shrink(p_true: float, market_price: float, k: float) -> floa
     with the market (p_true == market_price), post == market_price for every
     k, so no edge is manufactured. logit_shrink pulled toward 0.5 instead,
     which on a cheap market lifted the blended value above the price and
-    manufactured a spurious YES edge even on agreement (see
-    docs/reports/A1_TRADE_RATE_FINDINGS.md). This function is monotonic in p_true and
+    manufactured a spurious YES edge even on agreement. This function is monotonic in p_true and
     always lands between market_price and p_true - see
     test_pricing_engine.py's property sweep.
 

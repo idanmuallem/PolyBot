@@ -22,7 +22,7 @@ Flow: `CryptoHunter` (`hunters/`) -> [Arbitrage Hunter = `trading/strategies/eve
 - `core/wallet_context.py`: `WalletContext` bundles one wallet's config, `DataBridge`, `db_path` and runtime components. `core/wallet_manager.py:build_wallet_runtime()` wires them. Components take dependencies through `__init__`; add no module-level globals or singletons.
 - Two clocks. Day clock: `SequentialTradingPipeline(clock=...)` is injectable and drives `Account.daily_reset` (UTC budget day) and Ledger timestamps. Cooldown clock: `Gate` calls `datetime.now(timezone.utc)` directly for the post-exit cooldown, so tests cannot move it. Inject any new time logic through the pipeline clock.
 - `core/runtime_env.py`: config resolution shared by engine and dashboard. `core/models.py`: dataclasses and `PRICE_FLOOR`/`PRICE_CEILING`.
-- `config/ci/`: post-deploy check scripts. `scripts/`: analysis and backtests. `scripts/loop/`: agentic-loop helpers. `docs/reports/`: findings.
+- `config/ci/`: post-deploy check scripts. `scripts/`: analysis and backtests. `scripts/loop/`: agentic-loop helpers.
 
 ## Commands
 
@@ -56,7 +56,7 @@ Only what the repo confirms:
 
 ## Known defects (do not silently "fix" these)
 
-- `ENTRY_K=0.4` is a conservative placeholder, not a fitted value. Raise it only on forward dry-run evidence (`scripts/forward_calibration.py`, `docs/reports/A1_TRADE_RATE_FINDINGS.md`).
+- `ENTRY_K=0.4` is a conservative placeholder, not a fitted value. Raise it only on forward dry-run evidence (`scripts/forward_calibration.py`, `scripts/trade_rate_check.py`).
 - Crypto markets whose resolution text is not recognized as touch-style, and TTE under 1 day, still use terminal Black-Scholes (`brains/crypto.py`). The fallback is deliberate.
 
 ## Workflow
