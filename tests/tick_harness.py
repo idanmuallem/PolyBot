@@ -95,24 +95,33 @@ class FakeSpotVol:
         return self.spots[symbol]
 
 
+_AT_PRICE = object()
+
+
 def gamma_event(title: str, token: str, price: float, volume: float = 500_000.0,
                 question: Optional[str] = None, slug: Optional[str] = None,
-                days: float = 10.0) -> dict:
+                days: float = 10.0, bid=_AT_PRICE, ask=_AT_PRICE) -> dict:
     """One Gamma event holding one open market (YES token *token*, NO token
-    *token*_no) priced *price*, expiring in *days*."""
+    *token*_no) last traded at *price*, expiring in *days*. The YES book's
+    best *bid* and *ask* default to *price*; None leaves that quote out."""
     expiry = (datetime.now(timezone.utc) + timedelta(days=days)).isoformat()
+    market = {
+        "closed": False,
+        "clobTokenIds": json.dumps([token, f"{token}_no"]),
+        "lastTradePrice": price,
+        "volume": volume,
+        "question": question or title,
+        "endDate": expiry,
+        "conditionId": f"cond_{token}",
+    }
+    for key, quote in (("bestBid", bid), ("bestAsk", ask)):
+        quote = price if quote is _AT_PRICE else quote
+        if quote is not None:
+            market[key] = quote
     return {
         "title": title,
         "slug": slug or title.lower().replace(" ", "-"),
-        "markets": [{
-            "closed": False,
-            "clobTokenIds": json.dumps([token, f"{token}_no"]),
-            "lastTradePrice": price,
-            "volume": volume,
-            "question": question or title,
-            "endDate": expiry,
-            "conditionId": f"cond_{token}",
-        }],
+        "markets": [market],
     }
 
 

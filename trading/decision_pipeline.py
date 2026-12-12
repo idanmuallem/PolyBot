@@ -39,14 +39,15 @@ class CandidateTrade:
     post_prob: float
     pre_prob: float
     model_used: str
-    price_yes: float
+    price_yes: float                   # Executable price of YES (best ask)
+    price_no: float                    # Executable price of NO (1 - best bid)
     side: str
     ev_yes: float
     ev_no: float
     final_ev: float
     entry_price: float
     entry_k: Optional[float] = None    # the market-anchor trust dial applied (see TradeSignal)
-    edge: Optional[float] = None       # post_prob - the YES price
+    edge: Optional[float] = None       # the chosen side's fair value - its Executable price
     strategy_type: str = "model"       # "model" for brain-driven trades
     correlation_exposure: float = 0.0  # avg correlation with the currently open book (see trading/correlation.py)
     # Entry-snapshot inputs, logged so forward calibration (see
@@ -228,18 +229,10 @@ class SequentialTradingPipeline:
         self.bridge.market_asset_type = asset_type
         self.bridge.current_token_id = token_id
 
-        poly_price = float(getattr(market, "initial_price", 0.0) or 0.0)
-        self.bridge.market_poly = poly_price
-
-        if poly_price < PRICE_FLOOR or poly_price > PRICE_CEILING:
-            self.log_func("FILTERED", asset_type, token_id, {
-                "market_name": question,
-                "reason": "entry price out of bounds",
-                "poly_price": round(float(poly_price), 4),
-                "price_floor": PRICE_FLOOR,
-                "price_ceiling": PRICE_CEILING,
-            })
-            return None
+        # The price bounds apply to the chosen side's Executable price, in
+        # _stage_risk_and_budget(); the hunter passed on only markets with
+        # both quotes and at least one side inside them.
+        self.bridge.market_poly = float(getattr(market, "initial_price", 0.0) or 0.0)
 
         live_truth = hunter.get_live_truth(market)
         if live_truth is None:
@@ -276,8 +269,8 @@ class SequentialTradingPipeline:
 
         self.bridge.forecast = float(post_prob)
 
-        price_yes = float(poly_price)
-        price_no = max(1e-9, 1.0 - price_yes)
+        price_yes = market.executable_price("YES")
+        price_no = market.executable_price("NO")
         fair_no = 1.0 - float(post_prob)
         ev_yes = signal.ev_yes
         ev_no = signal.ev_no
@@ -310,6 +303,7 @@ class SequentialTradingPipeline:
             pre_prob=pre_prob,
             model_used=model_used,
             price_yes=price_yes,
+            price_no=price_no,
             side=side,
             ev_yes=float(ev_yes),
             ev_no=float(ev_no),
@@ -348,7 +342,7 @@ class SequentialTradingPipeline:
                 "price_floor": PRICE_FLOOR,
                 "price_ceiling": PRICE_CEILING,
                 "price_yes": round(candidate.price_yes, 4),
-                "price_no": round(1.0 - candidate.price_yes, 4),
+                "price_no": round(candidate.price_no, 4),
             })
 
         # Every entry spends the Stake; the Account caps it at what is left
@@ -477,7 +471,7 @@ class SequentialTradingPipeline:
             market=candidate.market,
             fair_value=float(candidate.post_prob),
             ev=float(candidate.final_ev),
-            current_poly_price=float(candidate.price_yes),
+            entry_price=float(candidate.entry_price),
             bet_amount_usd=float(approved_bet),
             side=candidate.side,
             log_func=self.log_func,
@@ -516,7 +510,7 @@ class SequentialTradingPipeline:
                 # analytics fields) is the brain's raw probability; spot/tte_days
                 # let the analysis bucket by moneyness and horizon. None of
                 # these can be reconstructed after the fact.
-                "market_price_yes": round(float(candidate.price_yes), 4),
+                "market_price_yes": round(float(candidate.market.implied_prob()), 4),
                 "spot": round(float(getattr(candidate, "spot", 0.0)), 2),
                 "tte_days": round(float(getattr(candidate, "tte_days", 0.0)), 4),
             })

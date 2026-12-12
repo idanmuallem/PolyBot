@@ -22,6 +22,8 @@ def _gamma_event(title="Bitcoin Price Market", price=0.55, volume=500_000,
                 "closed": False,
                 "clobTokenIds": json.dumps([market_id, no_id]),
                 "lastTradePrice": price,
+                "bestBid": price,
+                "bestAsk": price,
                 "volume": volume,
                 "question": question,
                 "groupItemTitle": "Yes",
@@ -96,7 +98,7 @@ def test_scanner_rejects_market_with_tte_too_short():
     short_market = MarketData(
         market_id="tok_short", asset_type="Crypto::BTCUSDT",
         strike_price=95_000.0, question="Will BTC exceed $95000?",
-        market_name="BTC Short", initial_price=0.50, volume=500_000.0,
+        market_name="BTC Short", initial_price=0.50, best_bid=0.50, best_ask=0.50, volume=500_000.0,
         expiry_date=expiry,
     )
 
@@ -127,7 +129,7 @@ def test_scanner_rejects_market_with_tte_too_long():
     far_market = MarketData(
         market_id="tok_far", asset_type="Crypto::BTCUSDT",
         strike_price=95_000.0, question="Will BTC exceed $95000?",
-        market_name="BTC Far", initial_price=0.50, volume=500_000.0,
+        market_name="BTC Far", initial_price=0.50, best_bid=0.50, best_ask=0.50, volume=500_000.0,
         expiry_date=expiry,
     )
 

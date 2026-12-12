@@ -34,7 +34,7 @@ def _btc_market(token="tok1", price=0.40, fee_rate=0.0):
     return MarketData(
         market_id=token, asset_type="Crypto::BTCUSDT", strike_price=95_000.0,
         question=f"Will BTC exceed $95,000? ({token})", market_name=f"BTC market {token}",
-        initial_price=price, volume=500_000.0, expiry_date=expiry, no_market_id=f"{token}_no",
+        initial_price=price, best_bid=price, best_ask=price, volume=500_000.0, expiry_date=expiry, no_market_id=f"{token}_no",
         fee_schedule=FeeSchedule(fee_rate),
     )
 

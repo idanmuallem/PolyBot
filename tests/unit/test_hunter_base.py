@@ -19,6 +19,8 @@ def _event(title="Bitcoin Price Market", price=0.55, volume=500_000, question="W
                 "closed": closed,
                 "clobTokenIds": json.dumps([market_id, no_id]),
                 "lastTradePrice": price,
+                "bestBid": price,
+                "bestAsk": price,
                 "volume": volume,
                 "question": question,
                 "groupItemTitle": "Yes",
@@ -43,7 +45,7 @@ def test_scan_returns_market_on_valid_event():
     assert result.asset_type == "Crypto::BTCUSDT"
 
 
-@pytest.mark.parametrize("price", [0.20, 0.90])
+@pytest.mark.parametrize("price", [0.15, 0.90])  # both sides outside the bounds
 def test_scan_rejects_price_outside_the_bounds(price):
     assert _hunt(_event(price=price)) == []
 

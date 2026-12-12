@@ -18,7 +18,7 @@ def _make_market(price=0.50, strike=100_000.0, expiry="2026-12-31", asset_type="
         strike_price=strike,
         question="Will BTC exceed $100,000?",
         market_name="Bitcoin - Will BTC exceed $100,000?",
-        initial_price=price,
+        initial_price=price, best_bid=price, best_ask=price,
         volume=500_000.0,
         expiry_date=expiry,
     )

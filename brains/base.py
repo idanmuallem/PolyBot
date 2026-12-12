@@ -116,20 +116,21 @@ class BaseBrain(ABC):
         edge), so the model only moves price when it genuinely diverges.
         model_weight is subsumed by entry_k and is no longer a parameter.
 
-        EV judges each side on what a share costs: its price plus
-        the market's taker fee on it (core/fees.py), assumed even where a
-        resting Live run order would pay none.
+        The market anchor is its implied YES probability (the bid/ask
+        midpoint). EV judges each side on what a share costs: its Executable
+        price (YES: best ask, NO: one minus the best bid) plus the market's
+        taker fee on it (core/fees.py), assumed even where a resting Live
+        run order would pay none.
         """
         pre_prob = self.get_raw_probability(market, live_truth)
-        market_price = float(market.initial_price) if market.initial_price > 0 else 0.5
 
         # Single step: trust-weighted interpolation between market and brain,
         # in logit space. entry_k is validated to [0, 1] by TradingConfig, and
         # market_anchored_shrink clamps defensively regardless.
-        post_prob = market_anchored_shrink(pre_prob, market_price, entry_k)
+        post_prob = market_anchored_shrink(pre_prob, market.implied_prob(), entry_k)
 
-        price_yes = market_price
-        price_no = max(1e-9, 1.0 - price_yes)
+        price_yes = market.executable_price("YES")
+        price_no = max(1e-9, market.executable_price("NO"))
         fair_no = 1.0 - post_prob
         schedule = fee_schedule_or_assumed(market.fee_schedule, market.market_id)
         cost_yes = schedule.cost_per_share(price_yes)
@@ -151,7 +152,7 @@ class BaseBrain(ABC):
             is_tradable=is_tradable,
             pre_prob=pre_prob,
             entry_k=entry_k,
-            edge=post_prob - market_price,
+            edge=(post_prob if side == "YES" else fair_no) - entry_price,
             side=side,
             ev_yes=ev_yes,
             ev_no=ev_no,

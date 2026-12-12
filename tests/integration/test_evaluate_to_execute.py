@@ -70,7 +70,7 @@ def _market(price=0.40, strike=95_000.0, expiry_days=10, asset_type="Crypto::BTC
         market_id="tok1", asset_type=asset_type,
         strike_price=strike, question="Will BTC exceed $95,000?",
         market_name="Bitcoin — BTC price market",
-        initial_price=price, volume=500_000.0,
+        initial_price=price, best_bid=price, best_ask=price, volume=500_000.0,
         expiry_date=expiry, no_market_id="tok1_no",
         fee_schedule=FeeSchedule(0.0),
     )
@@ -240,14 +240,16 @@ def test_stage_rank_rejects_low_ev():
 @freeze_time("2026-06-02T00:00:00+00:00")
 def test_stage_risk_rejects_entry_price_out_of_bounds():
     pipeline, bridge, log_calls = _make_pipeline()
-    # price=0.90 → above PRICE_CEILING, filtered in _stage_evaluate_ev
+    # YES at 0.90 is the chosen side: above PRICE_CEILING, so filtered.
     market = _market(price=0.90)
     mock_hunter = MagicMock()
     mock_hunter.get_live_truth.return_value = 97_000.0
 
-    candidate = pipeline._stage_evaluate_ev(market, mock_hunter)
-    # Should be filtered (price out of bounds) before even reaching stage_risk
-    assert candidate is None
+    with patch("brains.crypto.HybridCryptoBrain._calculate_probability", return_value=0.99):
+        candidate = pipeline._stage_evaluate_ev(market, mock_hunter)
+    assert candidate.side == "YES"
+    approved_bet, risk_ctx = pipeline._stage_risk_and_budget(candidate)
+    assert approved_bet == 0.0 and risk_ctx is None
     assert "FILTERED" in log_calls
 
 

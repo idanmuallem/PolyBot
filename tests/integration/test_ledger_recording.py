@@ -62,7 +62,7 @@ def _market(price):
     return MarketData(
         market_id="tok1", asset_type="Crypto::BTCUSDT", strike_price=95_000.0,
         question="Will BTC exceed $95,000?", market_name="Bitcoin — BTC price market",
-        initial_price=price, volume=500_000.0, expiry_date=expiry,
+        initial_price=price, best_bid=price, best_ask=price, volume=500_000.0, expiry_date=expiry,
         no_market_id="tok1_no", condition_id="cond1", slug="btc-95k",
     )
 

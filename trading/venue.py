@@ -2,7 +2,8 @@
 
 Callers name a market (MarketRef) and a side ("YES"/"NO"); the Venue owns
 turning that into the token actually traded. That YES->NO translation lives
-here, in MarketRef.token_for() and side_price(), and nowhere else.
+here, in MarketRef.token_for(), and nowhere else. (A side's price is its
+Executable price, MarketData.executable_price().)
 
 Adapters:
     - PaperVenue (trading/paper_venue.py) wraps pm_trader.
@@ -34,13 +35,6 @@ logger = logging.getLogger(__name__)
 def normalize_side(side: Optional[str]) -> str:
     """"YES" or "NO" (anything not NO counts as YES, matching legacy callers)."""
     return "NO" if str(side or "YES").strip().upper() == "NO" else "YES"
-
-
-def side_price(yes_price: float, side: Optional[str]) -> float:
-    """Price of one share of *side*, given the market's YES price."""
-    if normalize_side(side) == "NO":
-        return max(1e-6, 1.0 - float(yes_price))
-    return float(yes_price)
 
 
 @dataclass(frozen=True)

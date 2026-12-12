@@ -34,6 +34,15 @@ def match_whole_word(text: str, words_by_asset: Dict[str, tuple]) -> Optional[st
     return found.pop() if len(found) == 1 else None
 
 
+def _quote(value: Any) -> Optional[float]:
+    """A Gamma bestBid/bestAsk as a price in (0, 1), or None when missing."""
+    try:
+        price = float(value)
+    except (TypeError, ValueError):
+        return None
+    return price if 0.0 < price < 1.0 else None
+
+
 class BaseHunter(ABC):
     """Abstract interface every hunter must satisfy."""
 
@@ -89,7 +98,7 @@ class BasePolymarketHunter(BaseHunter):
     def hunt(self) -> List[MarketData]:
         tag = self.__class__.__name__
         found: List[MarketData] = []
-        rejected = {"no_asset": 0, "no_anchor": 0, "price": 0, "no_strike": 0, "volume": 0}
+        rejected = {"no_asset": 0, "no_anchor": 0, "no_quote": 0, "price": 0, "no_strike": 0, "volume": 0}
 
         for event in self._events():
             asset = self.match_asset(event)
@@ -151,15 +160,18 @@ class BasePolymarketHunter(BaseHunter):
         market_id = str(tokens[0]).strip()
         no_market_id = str(tokens[1]).strip() if len(tokens) > 1 else None
 
-        current_price = float(
-            market.get("lastTradePrice")
-            or market.get("last_price")
-            or market.get("mid_price")
-            or 0
-        )
-        if current_price < self.PRICE_FLOOR or current_price > self.PRICE_CEILING:
+        # Entries are judged on the Executable price (YES: best ask, NO: one
+        # minus the best bid); without both quotes there is nothing to judge.
+        best_bid, best_ask = _quote(market.get("bestBid")), _quote(market.get("bestAsk"))
+        if best_bid is None or best_ask is None:
+            rejected["no_quote"] += 1
+            return None
+        # The bounds apply to the side the brain picks; a market qualifies
+        # while either side is inside them.
+        if not any(self.PRICE_FLOOR <= price <= self.PRICE_CEILING for price in (best_ask, 1.0 - best_bid)):
             rejected["price"] += 1
             return None
+        current_price = float(market.get("lastTradePrice") or 0)
 
         full_text = " ".join(filter(None, [
             event.get("title"),
@@ -200,6 +212,8 @@ class BasePolymarketHunter(BaseHunter):
             slug=market.get("slug") or event.get("slug"),
             description=market.get("description") or event.get("description") or "",
             fee_schedule=fee_schedule_from_gamma(market),
+            best_bid=best_bid,
+            best_ask=best_ask,
         )
 
     @abstractmethod

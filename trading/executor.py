@@ -14,7 +14,7 @@ from typing import Optional, Callable, List
 from core.models import MarketData, Position, PRICE_FLOOR, PRICE_CEILING
 from core.trading_config import TradingConfig
 from trading.venue import (
-    SHARE_TOLERANCE, LimitOrder, MarketRef, SellFill, Venue, normalize_side, order_is_done, side_price,
+    SHARE_TOLERANCE, LimitOrder, MarketRef, SellFill, Venue, normalize_side, order_is_done,
     whole_cent_shares,
 )
 
@@ -150,24 +150,22 @@ class TradeExecutor:
     def execute_trade(
         self,
         market: MarketRef,
-        current_poly_price: float,
+        price: float,
         bet_amount: float,
         asset_type: str,
         side: str,
         log_func: Callable,
     ) -> "bool | LimitOrder":
-        """Buy *bet_amount* of *side* on the active venue.
-
-        current_poly_price is the market's YES price; side picks which
-        outcome is bought. Falsy unless the order landed: callers spend budget
-        and trade count, and assume a position exists, when it is truthy. A
-        venue whose buys rest on the book returns the resting LimitOrder (see
-        Venue.buy())."""
+        """Buy *bet_amount* of *side* on the active venue, limited at *price*
+        (that side's Executable price). Falsy unless the order landed:
+        callers spend budget and trade count, and assume a position exists,
+        when it is truthy. A venue whose buys rest on the book returns the
+        resting LimitOrder (see Venue.buy())."""
         execution_side = normalize_side(side)
         try:
             placed = self.venue.buy(
                 market, execution_side, bet_amount,
-                price=side_price(current_poly_price, execution_side),
+                price=float(price),
                 log_func=_with_asset_type(log_func, asset_type),
             )
             return placed if isinstance(placed, LimitOrder) else bool(placed)
@@ -197,21 +195,22 @@ class TradeExecutor:
         market: MarketData,
         fair_value: float,
         ev: float,
-        current_poly_price: float,
+        entry_price: float,
         bet_amount_usd: float,
         side: str,
         log_func: Callable,
     ) -> Optional[PlacedEntry]:
-        """Gate on EV + price bounds, then fire the order. The PlacedEntry
-        if the Venue accepted it, else None. Daily spend and trade-count
-        limits are the Account's (Account.reserve()), checked by the caller
-        before sizing."""
+        """Gate on EV + price bounds, then fire the order at *entry_price*,
+        the Executable price of *side* the entry was judged on. The
+        PlacedEntry if the Venue accepted it, else None. Daily spend and
+        trade-count limits are the Account's (Account.reserve()), checked by
+        the caller before sizing."""
         asset_type = market.asset_type
         execution_side = normalize_side(side)
 
         market_ref = MarketRef.from_market(market)
         execution_token_id = market_ref.token_for(execution_side)
-        execution_price = side_price(current_poly_price, execution_side)
+        execution_price = float(entry_price)
         execution_fair_value = float(fair_value)
         if execution_side == "NO":
             execution_fair_value = 1.0 - float(fair_value)
@@ -254,7 +253,7 @@ class TradeExecutor:
 
         executed = self.execute_trade(
             market=market_ref,
-            current_poly_price=float(current_poly_price),
+            price=execution_price,
             bet_amount=bet_amount_usd,
             asset_type=asset_type,
             side=execution_side,

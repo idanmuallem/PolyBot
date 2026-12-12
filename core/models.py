@@ -23,6 +23,23 @@ class MarketData:
     description: str = ""                # Gamma API's resolution-criteria text (see
                                           # brains/crypto.py's touch-vs-expiry classifier)
     fee_schedule: Optional[FeeSchedule] = None  # None: unknown (see core/fees.py)
+    best_bid: Optional[float] = None     # YES book's best bid (Gamma bestBid)
+    best_ask: Optional[float] = None     # YES book's best ask (Gamma bestAsk)
+
+    def executable_price(self, side: str) -> float:
+        """What one share of *side* costs right now: the best ask for YES,
+        one minus the best bid for NO. Hunters only pass on markets that
+        have both quotes."""
+        if self.best_bid is None or self.best_ask is None:
+            raise ValueError(f"{self.market_id}: no executable price without best bid and ask")
+        if str(side).upper() == "NO":
+            return 1.0 - float(self.best_bid)
+        return float(self.best_ask)
+
+    def implied_prob(self) -> float:
+        """The market's YES probability: the midpoint of its best bid and ask."""
+        self.executable_price("YES")  # both quotes are there
+        return (float(self.best_bid) + float(self.best_ask)) / 2.0
 
 
 @dataclass
@@ -36,11 +53,11 @@ class TradeSignal:
     # populated even when is_tradable is False, so callers can log why.
     pre_prob: float = 0.0            # the brain's unadjusted model output
     entry_k: float = 0.0             # the market-anchor trust dial applied, [0, 1]
-    edge: float = 0.0                # post_prob - market_price (the YES price)
+    edge: float = 0.0                # the chosen side's fair value minus its Executable price
     side: str = "YES"                # YES or NO - whichever side has the larger EV
     ev_yes: float = 0.0
     ev_no: float = 0.0
-    entry_price: float = 0.0         # price of the chosen side (price_yes or 1 - price_yes)
+    entry_price: float = 0.0         # Executable price of the chosen side (YES ask, 1 - YES bid)
 
 
 @dataclass
