@@ -18,10 +18,10 @@ import streamlit as st  # noqa: E402
 
 import store.reader as store_reader  # noqa: E402
 import store.writer as store_writer  # noqa: E402
-from core.polymarket_client import PolymarketClient  # noqa: E402
 from core.bridge import get_bridge, DataBridge  # noqa: E402
-from core.runtime_env import get_env as _get_env, restore_wallet_state, validate_runtime_env  # noqa: E402
+from core.runtime_env import restore_wallet_state, validate_runtime_env  # noqa: E402
 from core.wallet_context import WalletContext  # noqa: E402
+from trading.clob_venue import ClobVenue  # noqa: E402
 from ui.components import (  # noqa: E402
     fmt_dollars, render_activity_chart, render_equity_curve,
     render_ev_chart, render_positions, render_transactions_table,
@@ -36,14 +36,11 @@ _balance_ok: bool = False
 _balance_fetching: bool = False
 
 
-def _do_balance_fetch() -> None:
+def _do_balance_fetch(config) -> None:
     global _balance_value, _balance_ok, _balance_fetching
     try:
-        proxy_address = _get_env("POLYMARKET_PROXY_ADDRESS", "POLY_ADDRESS")
-        private_key = _get_env("POLYMARKET_PRIVATE_KEY", "POLYGON_PRIVATE_KEY")
-        balance = float(
-            PolymarketClient().get_proxy_balance(proxy_address=proxy_address, private_key=private_key)
-        )
+        # Same code path as the engine: the wallet's configured signature_type.
+        balance = ClobVenue.from_config(config).cash()
         with _balance_lock:
             _balance_value = max(0.0, balance)
             _balance_ok = True
@@ -56,7 +53,7 @@ def _do_balance_fetch() -> None:
             _balance_fetching = False
 
 
-def _fetch_live_balance() -> tuple[float, bool]:
+def _fetch_live_balance(config) -> tuple[float, bool]:
     """Return last-known balance immediately; refresh in background if idle."""
     global _balance_fetching
     with _balance_lock:
@@ -65,7 +62,7 @@ def _fetch_live_balance() -> tuple[float, bool]:
     if not already:
         with _balance_lock:
             _balance_fetching = True
-        threading.Thread(target=_do_balance_fetch, daemon=True, name="balance-fetch").start()
+        threading.Thread(target=_do_balance_fetch, args=(config,), daemon=True, name="balance-fetch").start()
     return val, ok
 
 
@@ -96,7 +93,7 @@ def _bootstrap() -> None:
     restore_wallet_state(wallet_ctx)
 
     # Kick off balance fetch in background — don't block startup.
-    _fetch_live_balance()
+    _fetch_live_balance(wallet_ctx.config)
 
     bridge.balance_connection_error = False
     bridge.last_balance_sync_at = 0.0
@@ -395,7 +392,7 @@ def _render_dashboard_snapshot(view_name: str):
     if (now_ts - last_sync) >= 15.0:
         if bridge.live_trading:
             # Non-blocking: returns cached value and kicks off background refresh.
-            live_balance, live_balance_ok = _fetch_live_balance()
+            live_balance, live_balance_ok = _fetch_live_balance(wallet_ctx.config)
             if live_balance > 0.0:
                 bridge.current_balance = float(live_balance)
                 bridge.balance_connection_error = not live_balance_ok

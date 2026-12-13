@@ -93,8 +93,8 @@ def _order_id(response: Any) -> Optional[str]:
 
 
 def _usd(raw: Any) -> float:
-    value = float(raw)
-    return value / 1_000_000.0 if value > 1_000_000 else value
+    """CLOB collateral balances are USDC in 6-decimal base units."""
+    return float(raw) / 1_000_000.0
 
 
 class ClobVenue:
