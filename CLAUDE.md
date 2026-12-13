@@ -19,7 +19,7 @@ Flow: `CryptoHunter` (`hunters/`) -> Brain (`brains/`: `crypto.py` raw p, `base.
 - `trading/decision_pipeline.py`: `SequentialTradingPipeline` (hunt, evaluate, risk-check, execute). It builds `Account` (cash, drawdown breaker, daily budget) and shares one `Gate` (`trading/gate.py`) with the portfolio manager.
 - `trading/venue.py` defines the `Venue` protocol; `paper_venue.py` (Dry run), `clob_venue.py` (Live run), `fake_venue.py` (tests). `trading/ledger.py` records trades and positions.
 - `core/wallet_context.py`: `WalletContext` bundles one wallet's config, `DataBridge`, `db_path` and runtime components. `core/wallet_manager.py:build_wallet_runtime()` wires them. Components take dependencies through `__init__`; add no module-level globals or singletons.
-- Two clocks. Day clock: `SequentialTradingPipeline(clock=...)` is injectable and drives `Account.daily_reset` (UTC budget day) and Ledger timestamps. Cooldown clock: `Gate` calls `datetime.now(timezone.utc)` directly for the post-exit cooldown, so tests cannot move it. Inject any new time logic through the pipeline clock.
+- One clock. `SequentialTradingPipeline(clock=...)` is injectable and drives `Account.daily_reset` (UTC budget day), Ledger timestamps and the `Gate` post-exit cooldown (`PortfolioManager` hands its clock to the `Gate`; `Gate(clock=...)` defaults to UTC now). The cooldown itself is read from the Ledger (last full exit), so it survives restarts. Inject any new time logic through the pipeline clock.
 - `core/runtime_env.py`: config resolution shared by engine and dashboard. `core/models.py`: dataclasses and `PRICE_FLOOR`/`PRICE_CEILING`.
 - `config/ci/`: post-deploy check scripts. `scripts/`: analysis and backtests. `scripts/loop/`: agentic-loop helpers.
 

@@ -7,7 +7,7 @@ import pytest
 from freezegun import freeze_time
 
 from core.models import MarketData
-from trading.gate import Gate, Ok, Skip
+from trading.gate import MAX_EXIT_ATTEMPTS, Gate, Ok, Skip
 from trading.ledger import Ledger
 
 
@@ -90,7 +90,8 @@ def test_refuses_by_condition_id_when_the_token_is_not_known(ledger):
 
 def test_closed_position_no_longer_blocks(ledger):
     _buy(ledger, "tok1", "YES")
-    ledger.record_exit(token_id="tok1", shares=10.0, price=0.50, reason="TAKE-PROFIT", venue="paper")
+    ledger.record_exit(token_id="tok1", shares=10.0, price=0.50, reason="TAKE-PROFIT", venue="paper",
+                       at="2020-01-01 00:00:00")  # long past its cooldown
 
     assert isinstance(Gate(ledger).can_enter(_market()), Ok)
 
@@ -193,3 +194,99 @@ def test_dead_position_is_refused_after_five_failed_exits(ledger):
     assert isinstance(decision, Skip)
     assert decision.reason == "exit_attempts_exhausted"
     assert isinstance(gate.can_exit(_position("other_tok")), Ok)
+
+
+# ── Post-exit cooldown and exit attempts survive a restart (#77) ─────────────
+
+@freeze_time("2026-06-02T12:00:00+00:00")
+@pytest.mark.parametrize("reason", ["STOP-LOSS", "TAKE-PROFIT"])
+def test_cooldown_survives_restart_for_every_exit_reason(ledger, db_path, reason):
+    _buy(ledger, "tok1", "YES")
+    ledger.record_exit(token_id="tok1", shares=10.0, price=0.30, reason=reason, venue="paper",
+                       at="2026-06-02 06:00:00")
+
+    decision = Gate(Ledger(db_path)).can_enter(_market())  # a restarted Gate
+
+    assert isinstance(decision, Skip) and decision.reason == "exit_cooldown"
+
+
+@freeze_time("2026-06-02T12:00:00+00:00")
+def test_cooldown_survives_restart_for_no_side_exit(ledger, db_path):
+    _buy(ledger, "tok1_no", "NO")
+    ledger.record_exit(token_id="tok1_no", shares=10.0, price=0.30, reason="STOP-LOSS", venue="paper",
+                       at="2026-06-02 06:00:00")
+
+    assert Gate(Ledger(db_path)).can_enter(_market()).reason == "exit_cooldown"
+
+
+@freeze_time("2026-06-02T12:00:00+00:00")
+def test_partial_sale_starts_no_cooldown_after_restart(ledger, db_path):
+    _buy(ledger, "tok1", "YES", shares=10.0)
+    ledger.record_exit(token_id="tok1", shares=4.0, price=0.60, reason="TAKE-PROFIT", venue="paper",
+                       at="2026-06-02 11:00:00")
+
+    assert Gate(Ledger(db_path)).can_enter(_market()).reason == "already_owned_in_portfolio"
+    assert Gate(Ledger(db_path)).exit_cooldown_until("tok1") is None
+
+
+@freeze_time("2026-06-02T12:00:00+00:00")
+def test_partial_sale_before_resolution_starts_no_cooldown(ledger, db_path):
+    _buy(ledger, "tok1", "YES", shares=10.0)
+    ledger.record_exit(token_id="tok1", shares=4.0, price=0.60, reason="TAKE-PROFIT", venue="paper",
+                       at="2026-06-02 06:00:00")
+    ledger.record_resolution(token_id="tok1", shares=6.0, payout_price=1.0, venue="paper", at="2026-06-02 07:00:00")
+
+    assert Gate(Ledger(db_path)).exit_cooldown_until("tok1") is None
+
+
+def test_cooldown_ends_24h_after_the_recorded_exit(ledger, db_path):
+    _buy(ledger, "tok1", "YES")
+    ledger.record_exit(token_id="tok1", shares=10.0, price=0.30, reason="STOP-LOSS", venue="paper",
+                       at="2026-06-02 06:00:00")
+
+    with freeze_time("2026-06-03T05:59:00+00:00"):
+        assert Gate(Ledger(db_path)).can_enter(_market()).reason == "exit_cooldown"
+    with freeze_time("2026-06-03T06:01:00+00:00"):
+        assert isinstance(Gate(Ledger(db_path)).can_enter(_market()), Ok)
+
+
+def test_cooldown_is_measured_against_an_injected_clock(ledger, db_path):
+    _buy(ledger, "tok1", "YES")
+    ledger.record_exit(token_id="tok1", shares=10.0, price=0.30, reason="STOP-LOSS", venue="paper",
+                       at="2020-01-01 00:00:00")
+    clock = lambda: datetime(2020, 1, 1, 5, tzinfo=timezone.utc)  # noqa: E731
+
+    assert Gate(Ledger(db_path), clock=clock).can_enter(_market()).reason == "exit_cooldown"
+
+
+def test_exit_cooldown_ignores_exits_on_the_other_venue(ledger, db_path):
+    _buy(ledger, "tok1", "YES", venue="live")
+    ledger.record_exit(token_id="tok1", shares=10.0, price=0.30, reason="STOP-LOSS", venue="live",
+                       at="2026-06-02 06:00:00")
+
+    with freeze_time("2026-06-02T12:00:00+00:00"):
+        gate = Gate(Ledger(db_path), venue_name_fn=lambda: "paper")
+        assert isinstance(gate.can_enter(_market()), Ok)
+
+
+def test_exit_attempt_counts_survive_restart(ledger, db_path):
+    position = {"token_id": "dead_tok"}
+    gate = Gate(ledger)
+    for _ in range(MAX_EXIT_ATTEMPTS):
+        gate.record_exit_attempt(position, sold=False, reason="STOP-LOSS")
+
+    restarted = Gate(Ledger(db_path))
+    decision = restarted.can_exit(position)
+    assert isinstance(decision, Skip) and decision.reason == "exit_attempts_exhausted"
+
+
+def test_successful_sale_clears_persisted_attempts(ledger, db_path):
+    position = {"token_id": "flaky_tok"}
+    gate = Gate(ledger)
+    gate.record_exit_attempt(position, sold=False, reason="STOP-LOSS")
+    gate.record_exit_attempt(position, sold=True, reason="STOP-LOSS", closed=False)
+
+    restarted = Gate(Ledger(db_path))
+    for _ in range(MAX_EXIT_ATTEMPTS - 1):
+        assert restarted.record_exit_attempt(position, sold=False, reason="STOP-LOSS") is False
+    assert isinstance(restarted.can_exit(position), Ok)

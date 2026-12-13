@@ -17,6 +17,8 @@ Four tables:
               survives a restart (see trading/account.py).
   sell_orders — one row per sell order accepted but not yet read (live),
               until what it sold is known (see trading/sell_orders.py).
+  exit_attempts — consecutive failed sells per token, so the Gate's attempt
+              cap survives a restart (see trading/gate.py).
 
 Authority split: the Venue is authoritative for share quantities and cash;
 the Ledger is authoritative for entry details, realized P&L and history.
@@ -97,6 +99,14 @@ _SCHEMA = (
         market_name   TEXT,
         placed_at     TEXT NOT NULL,
         PRIMARY KEY (venue, order_id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS exit_attempts (
+        venue         TEXT NOT NULL,
+        token_id      TEXT NOT NULL,
+        attempts      INTEGER NOT NULL,
+        PRIMARY KEY (venue, token_id)
     )
     """,
     """
@@ -419,6 +429,46 @@ class Ledger:
         with self._connect() as conn:
             rows = conn.execute(sql + " ORDER BY placed_at", params).fetchall()
         return [SellOrder(**{f.name: r[f.name] for f in fields(SellOrder)}) for r in rows]
+
+    def last_full_exit(self, token_id: str, venue: Optional[str] = None) -> Optional[datetime]:
+        """When the token's position was last sold down to zero (UTC), or
+        None. A partial sale doesn't count, nor does a resolution or expiry:
+        a sale counts only when it is the trade that closed its position."""
+        sql = (
+            "SELECT MAX(t.timestamp) FROM trades t JOIN positions p ON p.id = t.position_id "
+            "WHERE t.kind = 'SELL' AND t.confirmed = 1 AND t.token_id = ? "
+            "AND p.status = 'closed' AND p.closed_at = t.timestamp"
+        )
+        params: tuple = (str(token_id),)
+        if venue is not None:
+            sql += " AND t.venue = ?"
+            params += (venue,)
+        with self._connect() as conn:
+            row = conn.execute(sql, params).fetchone()
+        if row is None or row[0] is None:
+            return None
+        return datetime.strptime(row[0], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+
+    def exit_attempts(self, token_id: str, venue: str = "") -> int:
+        """Consecutive failed sells recorded for the token."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT attempts FROM exit_attempts WHERE venue = ? AND token_id = ?",
+                (venue, str(token_id)),
+            ).fetchone()
+        return int(row[0]) if row else 0
+
+    def set_exit_attempts(self, token_id: str, attempts: int, venue: str = "") -> None:
+        """Store the token's failed-sell count; zero clears it."""
+        with self._connect() as conn:
+            if attempts <= 0:
+                conn.execute("DELETE FROM exit_attempts WHERE venue = ? AND token_id = ?",
+                             (venue, str(token_id)))
+            else:
+                conn.execute(
+                    "INSERT OR REPLACE INTO exit_attempts (venue, token_id, attempts) VALUES (?, ?, ?)",
+                    (venue, str(token_id), int(attempts)),
+                )
 
     def peak_equity(self, venue: str) -> Optional[float]:
         """The highest equity recorded for *venue*, or None if none yet."""
