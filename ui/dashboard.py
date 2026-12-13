@@ -296,7 +296,7 @@ def _compute_balance_snapshot() -> tuple[float, float, float, float]:
     holdings = float(status.get("open_position_value", 0.0) or 0.0)
     balance = cash + holdings
 
-    # Total Deposits: paper mode has a stable, known constant (the account
+    # Total Deposits: Dry run has a stable, known constant (the account
     # is never topped up mid-run) — use it directly rather than
     # starting_balance, which is derived from the *most recent* balance
     # snapshot on every process restart (see restore_runtime_state() in
@@ -399,7 +399,7 @@ def _render_dashboard_snapshot(view_name: str):
             if live_balance > 0.0:
                 bridge.current_balance = float(live_balance)
                 bridge.balance_connection_error = not live_balance_ok
-        # else: dry-run/paper mode. Don't touch bridge.current_balance here —
+        # else: Dry run. Don't touch bridge.current_balance here —
         # the engine's Account (trading/account.py) publishes the paper
         # engine's actual cash via engine_status. Overwriting it with
         # the real wallet balance was causing the Cash figure to flicker

@@ -321,6 +321,7 @@ def get_closed_trade_deltas(db_path: str, venue: str | None = None) -> list:
 # The two ARBITRAGE-* labels are legacy: old databases still hold those rows.
 _SELL_REASON_LABELS = {
     "TAKE-PROFIT": "SELL (Take-Profit)", "STOP-LOSS": "SELL (Stop-Loss)",
+    # Legacy: EV-CONVERGENCE and PORTFOLIO-CULL display rows written before spec #81.
     "EV-CONVERGENCE": "SELL (EV Converged)",
     "PORTFOLIO-CULL": "SELL (Cull)", "OPPORTUNITY-SWAP": "SELL (Swap)",
     "ARBITRAGE-TRIM": "SELL (Arb Trim)", "ARBITRAGE-UNWIND": "SELL (Arb Unwind)",

@@ -10,8 +10,8 @@ real inputs away from 0.5. A proportional logit shrink toward 0.5 fixed that
 but manufactured a spurious YES edge on cheap markets even when the brain
 agreed with the market. The market-anchored form replaced both: agreement
 yields zero edge, and entry_k is a true "trust the brain vs defer to market"
-dial. An exit-side Wang Transform edge-decay check was removed later; exits
-are price rules only (trading/risk_manager.py).
+dial. This module is entry-side only; exits are price rules
+(trading/risk_manager.py).
 """
 import math
 

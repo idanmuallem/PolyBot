@@ -208,8 +208,6 @@ Each tick, each hunter fetches the Polymarket Gamma events tagged with its topic
 2. A brain in `brains/` subclassing `BaseBrain`: implement `_calculate_probability()`; entry calibration and EV come from the base class.
 3. One branch in `get_brain_for_asset_type()` (`brains/__init__.py`), then pass the hunter via `PolymarketScannerHunter(hunters=[...])`.
 
-A separate, model-free path runs alongside the hunters: **strategies** (`trading/strategies/`) scan for arithmetic mispricings directly in market prices — no anchor value or brain involved. `EventSumStrategy` looks for multi-outcome events whose YES prices don't sum to $1.00.
-
 ### 2. Fair-Value Pricing (Brains + Entry-Side Calibration)
 
 Each discovered market is passed to the matching `Brain`, which produces a **raw probability** the market resolves YES from the anchor value and a domain-specific statistical model:

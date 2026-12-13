@@ -132,6 +132,8 @@ def render_activity_chart(level_counts: dict):
     if not counts:
         return
 
+    # EV-CONVERGENCE and PORTFOLIO-CULL are legacy: they display rows
+    # written before spec #81.
     COLOR_MAP = {
         "DRY-RUN":        "#22c55e",
         "LIVE-TRADE":     "#16a34a",
@@ -174,7 +176,7 @@ def render_activity_chart(level_counts: dict):
 
 def _readable_market_name(pos: dict, market_names: dict) -> str:
     """Human-readable market name for one position. A position row only
-    carries market_id (the slug in paper mode) and token_id; the readable
+    carries market_id (the slug in Dry run) and token_id; the readable
     name is the one the Ledger recorded at entry, keyed by token_id. Falls
     back to reformatting the slug/id when no name is on record.
     """
