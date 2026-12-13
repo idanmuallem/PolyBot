@@ -82,6 +82,7 @@ class Account:
         self._trades = 0   # today's entry count
         self._day = None  # UTC date today's spend and trade counts belong to
         self._peak_venue = None  # name of the Venue peak equity was measured on
+        self._stored_peak_seen: dict[str, float] = {}  # last peak written per Venue
         self._positions_unavailable = False  # an outage is being logged (see refresh())
 
     # -- reads ----------------------------------------------------------------
@@ -206,9 +207,10 @@ class Account:
         venue_name = venue.name
         if venue_name != self._peak_venue:
             self._peak_venue = venue_name
-            peak = equity
+            peak = max(self._stored_peak(venue_name), equity)
         else:
             peak = max(prev.peak_equity, equity)
+        self._store_peak(venue_name, peak)
         drawdown_pct = (peak - equity) / peak if peak > 0 else 0.0
         paused = drawdown_pct >= self._max_drawdown_pct
 
@@ -225,6 +227,26 @@ class Account:
         self._publish()
         self._log_breaker_transition(prev.drawdown_paused, self._snapshot)
         return self._snapshot
+
+    def _stored_peak(self, venue_name: str) -> float:
+        """The peak the Ledger holds for *venue_name* (0.0 if none), so a
+        restart resumes the breaker instead of resetting the baseline."""
+        if self._ledger is None:
+            return 0.0
+        try:
+            return self._ledger.peak_equity(venue_name) or 0.0
+        except Exception as exc:
+            logger.warning(f"[ACCOUNT] Stored peak equity unavailable: {exc}")
+            return 0.0
+
+    def _store_peak(self, venue_name: str, peak: float) -> None:
+        if self._ledger is None or peak == self._stored_peak_seen.get(venue_name):
+            return
+        try:
+            self._ledger.record_peak_equity(venue_name, peak)
+            self._stored_peak_seen[venue_name] = peak
+        except Exception as exc:
+            logger.warning(f"[ACCOUNT] Peak equity not stored: {exc}")
 
     def _log_breaker_transition(self, was_paused: bool, snap: AccountSnapshot) -> None:
         fields = {
