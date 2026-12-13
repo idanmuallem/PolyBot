@@ -59,9 +59,9 @@ class CryptoHunter(BasePolymarketHunter):
         truth = self._enriched(asset)
         return float(truth.get("spot_price") or 0.0) if truth else None
 
-    def hunt(self) -> List[MarketData]:
+    def hunt(self, log_func=None) -> List[MarketData]:
         self._truth = {}  # spot and volatility are fetched afresh each hunt
-        return super().hunt()
+        return super().hunt(log_func)
 
     def _enriched(self, symbol: str) -> Optional[dict]:
         if symbol not in self._truth:

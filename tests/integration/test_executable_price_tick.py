@@ -53,6 +53,7 @@ async def test_yes_entry_is_judged_and_recorded_at_the_best_ask(tmp_path):
     assert holding.side == "YES"
     assert holding.entry_price == pytest.approx(0.53)
     assert holding.edge == pytest.approx(0.80 - 0.53)
+    assert holding.entry_k == pytest.approx(1.0)
 
 
 @pytest.mark.asyncio
@@ -76,6 +77,7 @@ async def test_a_market_missing_a_quote_is_skipped_with_a_logged_reason(tmp_path
 
     assert ctx.ledger.open_positions() == []
     assert "'no_quote': 1" in capsys.readouterr().out
+    assert [(token, p["reason"]) for level, token, p in rows if level == "FILTERED"] == [("btc", "no_quote")]
 
 
 @pytest.mark.asyncio

@@ -109,6 +109,25 @@ async def test_a_ten_percent_fall_exits_nothing(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_partial_exit_starts_no_cooldown_until_the_rest_sells(tmp_path):
+    pipeline, ctx, rows, market = _holding(tmp_path, mark=0.70, bid=0.65)
+    venue = ctx.venues["paper"]
+    venue.limit_depth(MarketRef.from_market(market), "YES", 4.0)
+
+    await pipeline.tick()  # sells 4 of 10
+
+    ((level, payload),) = _exits(rows)
+    assert payload["shares"] == pytest.approx(4.0)
+    assert pipeline.gate.exit_cooldown_until("held") is None
+
+    venue.limit_depth(MarketRef.from_market(market), "YES", 100.0)
+    await pipeline.tick()  # sells the remaining 6
+
+    assert ctx.ledger.open_positions() == []
+    assert pipeline.gate.exit_cooldown_until("held") is not None
+
+
+@pytest.mark.asyncio
 async def test_after_a_take_profit_the_market_is_skipped_for_the_cooldown(tmp_path):
     market = _market(price=0.50)
     pipeline, ctx, rows, market = _holding(

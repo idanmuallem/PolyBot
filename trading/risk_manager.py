@@ -13,7 +13,7 @@ from trading.venue import PositionsUnavailable
 
 class PortfolioManager:
     def __init__(self, bridge, executor, config, hunter=None, db_path: Optional[str] = None, ledger=None,
-                 gate=None, account=None, venues=None):
+                 gate=None, account=None, venues=None, clock=None):
         self.bridge = bridge
         self.executor = executor
         self.hunter = hunter
@@ -21,8 +21,9 @@ class PortfolioManager:
         # Ledger (trading/ledger.py): every confirmed sale and expiry made
         # here is recorded in it exactly once. None = not recording.
         self.ledger = ledger
-        # UTC clock for Ledger times; the pipeline hands over its own.
-        self.clock = lambda: datetime.now(timezone.utc)
+        # UTC clock (callable) for Ledger times: pass the same day clock the
+        # pipeline gets (SequentialTradingPipeline(clock=...)). Default: UTC now.
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
         # Account (trading/account.py): the single source of cash. Sales
         # here never adjust cash themselves; free_up_capital re-reads it
         # after each sale. None (a bare test context) reads the Venue.
@@ -170,7 +171,8 @@ class PortfolioManager:
         if sale.status in (sell_orders.UNSOLD, sell_orders.PENDING):
             return sale, False
         sold = sale.status != sell_orders.FAILED
-        return sale, self.gate.record_exit_attempt(position, sold=sold, reason=reason)
+        closed = sale.status == sell_orders.SOLD
+        return sale, self.gate.record_exit_attempt(position, sold=sold, reason=reason, closed=closed)
 
     def _exit_position(self, position, level: str, threshold: float, extra: dict, log_func,
                        price: Optional[float] = None) -> bool:
@@ -409,7 +411,8 @@ class PortfolioManager:
                 # Nothing sold isn't a failed attempt: the venue took the order,
                 # so the market is still there.
                 if sold > 0:
-                    self.gate.record_exit_attempt({"token_id": order.token_id}, sold=True, reason=order.reason)
+                    self.gate.record_exit_attempt({"token_id": order.token_id}, sold=True, reason=order.reason,
+                                                  closed=sold >= order.shares)
 
     def _record_resolution(self, resolved: dict, venue: str) -> None:
         """Record one market resolution reported by *venue* (see

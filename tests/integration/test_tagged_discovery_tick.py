@@ -110,6 +110,30 @@ async def test_discovery_makes_one_tagged_request_per_page_and_no_query(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_discovery_stops_at_the_page_cap_with_a_logged_warning(tmp_path):
+    # 21 full pages of events no hunter matches: the 21st is never fetched.
+    events = [gamma_event(f"Weather event {i}", f"w{i}", 0.50) for i in range(2100)]
+    pipeline, ctx, rows, venue, gamma = _pipeline(tmp_path, events)
+
+    await _tick(pipeline)
+
+    assert len(gamma.requests) == 20
+    (warning,) = [p for level, _, p in rows if level == "HUNT-WARN"]
+    assert warning["reason"] == "page_cap_reached"
+    assert warning["events"] == 2000
+
+
+@pytest.mark.asyncio
+async def test_a_short_last_page_logs_no_page_cap_warning(tmp_path):
+    events = [gamma_event(f"Weather event {i}", f"w{i}", 0.50) for i in range(150)]
+    pipeline, ctx, rows, venue, gamma = _pipeline(tmp_path, events)
+
+    await _tick(pipeline)
+
+    assert "HUNT-WARN" not in [level for level, _, _ in rows]
+
+
+@pytest.mark.asyncio
 async def test_spot_and_volatility_are_fetched_once_per_asset_per_tick(tmp_path):
     events = [
         gamma_event("Bitcoin above $95,000?", "btc1", 0.40),
@@ -138,10 +162,10 @@ async def test_only_a_held_or_cooling_market_is_held_back(tmp_path):
 
     await _tick(pipeline)
     assert _bought(venue) == ["held"]
-    rows.clear()
 
     await _tick(pipeline, fair=0.90)            # "thin" now clears MIN_EV, the tick after its rejection
 
+    # A skip row is written once per (status, reason), so look across both ticks.
     skipped = {token for level, token, _ in rows if level == "SCAN-SKIP"}
     assert skipped == {"held", "cooling"}
     assert _bought(venue) == ["held", "thin"]

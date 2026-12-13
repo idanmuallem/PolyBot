@@ -10,7 +10,7 @@ import logging
 from dataclasses import dataclass
 from typing import Optional, Callable, List
 
-from core.models import MarketData, Position, PRICE_FLOOR, PRICE_CEILING
+from core.models import MarketData, Position
 from core.trading_config import TradingConfig
 from trading.venue import (
     LimitOrder, MarketRef, SellFill, Venue, normalize_side, whole_cent_shares,
@@ -122,12 +122,12 @@ class TradeExecutor:
         side: str,
         log_func: Callable,
     ) -> Optional[PlacedEntry]:
-        """Gate on EV + price bounds, then fire a fill-and-kill order limited
-        at *entry_price*, the Executable price of *side* the entry was judged
-        on. The PlacedEntry for the shares that filled, None when none did.
-        Daily spend and
-        trade-count limits are the Account's (Account.reserve()), checked by
-        the caller before sizing."""
+        """Fire a fill-and-kill order limited at *entry_price*, the Executable
+        price of *side* the entry was judged on. The PlacedEntry for the
+        shares that filled, None when none did. MIN_EV, the price bounds and
+        the Account's daily limits are the pipeline's one entry policy
+        (trading/decision_pipeline.py), checked before this is called; *ev*
+        is only logged."""
         asset_type = market.asset_type
         execution_side = normalize_side(side)
 
@@ -138,25 +138,12 @@ class TradeExecutor:
         if execution_side == "NO":
             execution_fair_value = 1.0 - float(fair_value)
 
-        if ev < self.config.min_ev:
-            return None
-
         if not self._validate_market(market, log_func):
-            return None
-
-        if execution_price < PRICE_FLOOR or execution_price > PRICE_CEILING:
-            log_func("EXECUTION", asset_type, execution_token_id, {
-                "reason": "entry price out of bounds",
-                "side": execution_side,
-                "execution_price": round(execution_price, 4),
-                "price_floor": PRICE_FLOOR,
-                "price_ceiling": PRICE_CEILING,
-            })
             return None
 
         if execution_price <= 0:
             log_func("EXECUTION", asset_type, execution_token_id,
-                     f"Invalid market price for execution: {execution_price}")
+                     f"Invalid Executable price for execution: {execution_price}")
             return None
 
         shares = whole_cent_shares(bet_amount_usd, execution_price)

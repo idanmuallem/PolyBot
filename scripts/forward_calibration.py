@@ -11,7 +11,7 @@ question entry_k's value should eventually be set from.
 How the data is joined (see trading/decision_pipeline.py and trading/ledger.py):
   - Entry: a "TRACK" hunt_history row per executed entry, payload carrying
     pre_prob (brain raw), market_price_yes (market implied prob at entry),
-    post_prob, entry_k (wang_lambda in older rows), model_used, spot, tte_days.
+    post_prob, entry_k, model_used, spot, tte_days.
   - Market: the entry's condition id, from the Ledger's positions row with
     the same token_id.
   - Outcome: the market's resolution, looked up on Gamma by condition id.
@@ -96,8 +96,7 @@ def load_entries(db_path: str) -> list[dict]:
             "pre_prob": float(pre),
             "market_prob": float(mkt),
             "post_prob": float(payload.get("post_prob", np.nan)),
-            # Older rows carry entry_k under its former name, wang_lambda.
-            "entry_k": payload.get("entry_k", payload.get("wang_lambda")),
+            "entry_k": payload.get("entry_k"),
             "model_used": payload.get("model_used"),
             "spot": payload.get("spot"),
             "tte_days": payload.get("tte_days"),
@@ -145,14 +144,19 @@ def score_entries(entries, lookup_outcome) -> dict:
     lookup_outcome(condition_id) returns 1.0 (resolved YES), 0.0 (resolved
     NO) or None (not resolved yet). An entry is scored whether or not its
     position was still held at resolution; an unresolved one is pending; one
-    with no known condition id is unmatched and never looked up.
+    with no known condition id is unmatched and never looked up. Each
+    condition id is looked up once, however many entries share it.
     """
     scored, pending, unmatched = [], [], []
+    outcomes: dict = {}
     for entry in entries:
-        if not entry.get("condition_id"):
+        condition_id = entry.get("condition_id")
+        if not condition_id:
             unmatched.append(entry)
             continue
-        outcome = lookup_outcome(entry["condition_id"])
+        if condition_id not in outcomes:
+            outcomes[condition_id] = lookup_outcome(condition_id)
+        outcome = outcomes[condition_id]
         if outcome is None:
             pending.append(entry)
         else:

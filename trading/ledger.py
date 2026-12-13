@@ -47,6 +47,7 @@ _SCHEMA = (
         pre_prob      REAL,
         post_prob     REAL,
         edge          REAL,
+        entry_k       REAL,
         group_id      TEXT,
         order_id      TEXT,
         order_cancelled INTEGER,
@@ -107,8 +108,7 @@ _ADDED_COLUMNS = (
     ("trades", "group_id", "TEXT"),
     ("positions", "order_id", "TEXT"),
     ("positions", "order_cancelled", "INTEGER"),
-    # Replaced the wang_edge column, which older databases keep unread.
-    ("positions", "edge", "REAL"),
+    ("positions", "entry_k", "REAL"),
 )
 
 
@@ -127,6 +127,7 @@ class Holding:
     pre_prob: Optional[float]
     post_prob: Optional[float]
     edge: Optional[float]
+    entry_k: Optional[float]
     opened_at: str
 
 
@@ -203,20 +204,20 @@ class Ledger:
         price: float, venue: str, strategy: str, asset_type: Optional[str] = None,
         market_name: Optional[str] = None, pre_prob: Optional[float] = None,
         post_prob: Optional[float] = None, edge: Optional[float] = None,
-        at: Optional[str] = None,
+        entry_k: Optional[float] = None, at: Optional[str] = None,
     ) -> int:
-        """Record an entry fill of the *shares* that filled. Returns the
-        position id. `at` overrides the recorded time ("YYYY-MM-DD
-        HH:MM:SS"; default now)."""
+        """Record an entry fill of the *shares* that filled, with the edge
+        and the entry_k it was priced with. Returns the position id. `at`
+        overrides the recorded time ("YYYY-MM-DD HH:MM:SS"; default now)."""
         ts = at or _now()
         side = str(side or "").upper() or None
         with self._connect() as conn:
             cur = conn.execute(
                 "INSERT INTO positions (venue, strategy, token_id, condition_id, side, asset_type, "
-                "market_name, shares, entry_price, pre_prob, post_prob, edge, opened_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "market_name, shares, entry_price, pre_prob, post_prob, edge, entry_k, opened_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (venue, strategy, str(token_id), condition_id, side, asset_type, market_name,
-                 float(shares), float(price), pre_prob, post_prob, edge, ts),
+                 float(shares), float(price), pre_prob, post_prob, edge, entry_k, ts),
             )
             position_id = int(cur.lastrowid)
             conn.execute(
@@ -235,7 +236,7 @@ class Ledger:
         at: Optional[str] = None,
     ) -> int:
         """Record a confirmed sale of `shares` at `price`. `reason` is the
-        exit path (TAKE-PROFIT, STOP-LOSS, PORTFOLIO-CULL, ...).
+        exit path (TAKE-PROFIT, STOP-LOSS, OPPORTUNITY-SWAP).
 
         The open holding for token_id supplies entry price, side and
         strategy. For a position the Ledger never saw opened (e.g. one
@@ -563,5 +564,5 @@ def _holding(row) -> Holding:
         shares=float(row["shares"]), entry_price=float(row["entry_price"]),
         venue=row["venue"], strategy=row["strategy"], asset_type=row["asset_type"],
         market_name=row["market_name"], pre_prob=row["pre_prob"], post_prob=row["post_prob"],
-        edge=row["edge"], opened_at=row["opened_at"],
+        edge=row["edge"], entry_k=row["entry_k"], opened_at=row["opened_at"],
     )

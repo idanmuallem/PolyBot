@@ -75,96 +75,25 @@ def test_no_name_error_on_auto_trade_log():
     assert "DRY-RUN" in log_calls
 
 
-# ── Bug #2 regression: EV threshold boundary ─────────────────────────────────
+# ── The pipeline's policy is the only gate ──────────────────────────────────
 
-def test_ev_at_threshold_is_allowed():
-    """After fix (strict <), ev == min_ev should NOT be rejected."""
-    executor = _make_executor(min_ev=0.30)
-    market = _valid_market()
+def test_the_executor_places_what_the_pipeline_approved_without_regating():
+    """MIN_EV and the price bounds are judged once, in the pipeline
+    (trading/decision_pipeline.py); the executor places what it is handed."""
+    executor = _make_executor(min_ev=0.30, venue=_listed_venue(yes_price=0.20))
 
     result = executor.evaluate_and_execute(
-        market=market,
-        fair_value=0.65,
-        ev=0.30,  # exactly at threshold
-        entry_price=0.50,
+        market=_valid_market(),
+        fair_value=0.30,
+        ev=0.05,            # below min_ev
+        entry_price=0.20,   # below PRICE_FLOOR
         bet_amount_usd=2.0,
         side="YES",
         log_func=lambda *a, **kw: None,
     )
-    assert result
 
-
-def test_ev_below_threshold_is_rejected():
-    executor = _make_executor(min_ev=0.30)
-    market = _valid_market()
-
-    result = executor.evaluate_and_execute(
-        market=market,
-        fair_value=0.60,
-        ev=0.29,
-        entry_price=0.50,
-        bet_amount_usd=2.0,
-        side="YES",
-        log_func=lambda *a, **kw: None,
-    )
-    assert result is None
-
-
-# ── Price bounds ──────────────────────────────────────────────────────────────
-
-def test_price_below_floor_rejected():
-    executor = _make_executor()
-    market = _valid_market()
-
-    log_calls = []
-    result = executor.evaluate_and_execute(
-        market=market,
-        fair_value=0.50,
-        ev=0.50,
-        entry_price=0.20,  # below PRICE_FLOOR=0.30
-        bet_amount_usd=2.0,
-        side="YES",
-        log_func=lambda level, *a, **kw: log_calls.append(level),
-    )
-    assert result is None
-    assert "EXECUTION" in log_calls
-
-
-def test_price_above_ceiling_rejected():
-    executor = _make_executor()
-    market = _valid_market()
-
-    log_calls = []
-    result = executor.evaluate_and_execute(
-        market=market,
-        fair_value=0.90,
-        ev=0.50,
-        entry_price=0.90,  # above PRICE_CEILING=0.80
-        bet_amount_usd=2.0,
-        side="YES",
-        log_func=lambda level, *a, **kw: log_calls.append(level),
-    )
-    assert result is None
-    assert "EXECUTION" in log_calls
-
-
-def test_no_side_below_floor_rejected():
-    """A NO entry is bounded on its own Executable price."""
-    executor = _make_executor()
-    market = _valid_market()
-
-    log_calls = []
-    # NO at 0.18 < PRICE_FLOOR → rejected
-    result = executor.evaluate_and_execute(
-        market=market,
-        fair_value=0.20,
-        ev=0.50,
-        entry_price=0.18,
-        bet_amount_usd=2.0,
-        side="NO",
-        log_func=lambda level, *a, **kw: log_calls.append(level),
-    )
-    assert result is None
+    assert result is not None
+    assert result.price == pytest.approx(0.20)
 
 
 def test_no_side_uses_no_token_id():

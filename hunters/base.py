@@ -47,8 +47,10 @@ class BaseHunter(ABC):
     """Abstract interface every hunter must satisfy."""
 
     @abstractmethod
-    def hunt(self) -> List[MarketData]:
-        """Return every market that qualifies for evaluation this tick."""
+    def hunt(self, log_func: Optional[Callable] = None) -> List[MarketData]:
+        """Return every market that qualifies for evaluation this tick.
+        *log_func(level, asset_type, token_id, payload)*, when given,
+        receives the per-market skip rows."""
 
     @abstractmethod
     def get_anchor_value(self) -> Optional[float]:
@@ -77,9 +79,9 @@ class BasePolymarketHunter(BaseHunter):
     POLYMARKET_BASE = "https://gamma-api.polymarket.com/events"
     TAG_SLUG: str = ""
     PAGE_SIZE = 100
-    # Gamma orders events by volume, so pages past the first few hold
-    # markets under MIN_VOLUME anyway.
-    MAX_PAGES = 5
+    # A safety cap on requests per hunt, not a filter: reaching it with a
+    # full last page logs a HUNT-WARN row, since events past it go unseen.
+    MAX_PAGES = 20
 
     PRICE_FLOOR = PRICE_FLOOR
     PRICE_CEILING = PRICE_CEILING
@@ -95,12 +97,13 @@ class BasePolymarketHunter(BaseHunter):
         self.http_get = http_get or gamma_get
         self.polymarket_base = polymarket_base
 
-    def hunt(self) -> List[MarketData]:
+    def hunt(self, log_func: Optional[Callable] = None) -> List[MarketData]:
         tag = self.__class__.__name__
+        log_func = log_func or (lambda *args: None)
         found: List[MarketData] = []
         rejected = {"no_asset": 0, "no_anchor": 0, "no_quote": 0, "price": 0, "no_strike": 0, "volume": 0}
 
-        for event in self._events():
+        for event in self._events(log_func):
             asset = self.match_asset(event)
             if asset is None:
                 rejected["no_asset"] += 1
@@ -110,7 +113,7 @@ class BasePolymarketHunter(BaseHunter):
                 rejected["no_anchor"] += 1
                 continue
             for market in event.get("markets", []):
-                candidate = self._qualify(event, market, asset, anchor, rejected)
+                candidate = self._qualify(event, market, asset, anchor, rejected, log_func)
                 if candidate is not None:
                     found.append(candidate)
 
@@ -119,8 +122,9 @@ class BasePolymarketHunter(BaseHunter):
         print(f"[{tag}] {len(found)} candidates | rejected {rejected}")
         return found
 
-    def _events(self):
-        """Every event of the tagged fetch, one request per page."""
+    def _events(self, log_func):
+        """Every event of the tagged fetch, one request per page, up to
+        MAX_PAGES pages."""
         tag = self.__class__.__name__
         for page in range(self.MAX_PAGES):
             params = {
@@ -142,10 +146,15 @@ class BasePolymarketHunter(BaseHunter):
             yield from events
             if len(events) < self.PAGE_SIZE:
                 return
+        log_func("HUNT-WARN", tag, "", {
+            "reason": "page_cap_reached",
+            "max_pages": self.MAX_PAGES,
+            "events": self.MAX_PAGES * self.PAGE_SIZE,
+        })
 
-    def _qualify(self, event, market, asset, anchor, rejected) -> Optional[MarketData]:
+    def _qualify(self, event, market, asset, anchor, rejected, log_func) -> Optional[MarketData]:
         """*market* as a candidate, or None when it fails a filter (open,
-        price bounds, strike found, volume)."""
+        quotes, price bounds, strike found, volume)."""
         if market.get("closed"):
             return None
 
@@ -165,6 +174,12 @@ class BasePolymarketHunter(BaseHunter):
         best_bid, best_ask = _quote(market.get("bestBid")), _quote(market.get("bestAsk"))
         if best_bid is None or best_ask is None:
             rejected["no_quote"] += 1
+            log_func("FILTERED", f"{self.get_topic_type()}::{asset}", market_id, {
+                "market_name": market.get("question") or event.get("title", ""),
+                "reason": "no_quote",
+                "best_bid": market.get("bestBid"),
+                "best_ask": market.get("bestAsk"),
+            })
             return None
         # The bounds apply to the side the brain picks; a market qualifies
         # while either side is inside them.

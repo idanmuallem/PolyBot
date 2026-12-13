@@ -238,7 +238,7 @@ def test_ledger_opens_a_database_created_before_group_id_existed(tmp_path):
             "CREATE TABLE positions (id INTEGER PRIMARY KEY AUTOINCREMENT, venue TEXT NOT NULL, "
             "strategy TEXT NOT NULL, token_id TEXT NOT NULL, condition_id TEXT, side TEXT, "
             "asset_type TEXT, market_name TEXT, shares REAL NOT NULL, entry_price REAL NOT NULL, "
-            "pre_prob REAL, post_prob REAL, wang_edge REAL, opened_at TEXT NOT NULL, closed_at TEXT, "
+            "pre_prob REAL, post_prob REAL, edge REAL, opened_at TEXT NOT NULL, closed_at TEXT, "
             "status TEXT NOT NULL DEFAULT 'open', realized_pnl REAL NOT NULL DEFAULT 0.0)"
         )
         conn.execute(

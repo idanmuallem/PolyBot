@@ -4,7 +4,7 @@ Pipeline order per loop:
 1. Hunt   — find every active market via PolymarketScannerHunter
 2. Evaluate — compute fair value, EV, side (YES/NO) for each; keep those
    clearing MIN_EV, best EV first
-3. Risk & Budget — the Stake, portfolio optimization, cash guards
+3. Risk & Budget — the Stake, Opportunity swap, cash guards
 4. Execute — submit order via TradeExecutor
 Steps 3-4 repeat per candidate until the budget, trade count or cash runs out.
 """
@@ -58,6 +58,45 @@ class CandidateTrade:
     tte_days: float = 0.0              # time-to-expiry in days at evaluation
 
 
+# Below this much cash (or approved bet) no entry is placed.
+SAFE_MINIMUM_USD = 1.0
+
+# Per-market skip rows: written once per (status, reason), not every tick.
+DEDUPED_LEVELS = frozenset({"FILTERED", "SCAN-SKIP", "REJECTED"})
+
+
+class _DedupedLog:
+    """Wraps the engine's log_func so a market's skip rows (DEDUPED_LEVELS)
+    reach hunt_history only the first time, or when the (status, reason)
+    changes. With a ~2 s loop every skipped market used to write a row per
+    tick. Any other row for a market (TRACK, an exit) forgets it, and so
+    does a tick in which the market logs nothing (it dropped out), so the
+    next skip is written again. Every other row is always written."""
+
+    def __init__(self, log_func):
+        self._log_func = log_func
+        self._last: dict = {}   # token_id -> (level, reason) last written
+        self._seen: set = set()  # token_ids that logged this tick
+
+    def __call__(self, level, asset_type, token_id, payload):
+        key = str(token_id or "")
+        self._seen.add(key)
+        if level in DEDUPED_LEVELS and key:
+            reason = payload.get("reason") if isinstance(payload, dict) else None
+            if self._last.get(key) == (level, reason):
+                return
+            self._last[key] = (level, reason)
+        else:
+            self._last.pop(key, None)
+        self._log_func(level, asset_type, token_id, payload)
+
+    def end_tick(self) -> None:
+        """Forget markets that logged nothing this tick."""
+        for key in [k for k in self._last if k not in self._seen]:
+            del self._last[key]
+        self._seen.clear()
+
+
 class SequentialTradingPipeline:
     def __init__(self, ctx: WalletContext, log_func, delay: float | None = None, clock=None):
         if not all([ctx.executor, ctx.scanner, ctx.portfolio_manager]):
@@ -72,13 +111,10 @@ class SequentialTradingPipeline:
         self.bridge = ctx.bridge
         self.config = ctx.config
         self.db_path = ctx.db_path
-        self.log_func = log_func
+        self.log_func = log_func = _DedupedLog(log_func)
         self.loop_delay = float(delay) if delay is not None else float(self.config.loop_delay_seconds)
         # UTC "now" for the Account's daily budget reset.
         self.clock = clock or (lambda: datetime.now(timezone.utc))
-        self.min_ev_threshold = float(self.config.min_ev)
-        self.max_bet_size_usd = float(self.config.max_bet_size_usd)
-        self.safe_minimum = 1.0
 
         # Entry pricing (the market-anchored blend) lives in
         # BaseBrain.evaluate() (brains/base.py), which this pipeline calls
@@ -129,7 +165,6 @@ class SequentialTradingPipeline:
         self.account.daily_reset(self.clock())
         ctx.account = self.account
         self.portfolio_manager.account = self.account
-        self.portfolio_manager.clock = self.clock
 
         self.end_of_tick = EndOfTick(
             ledger=self.ledger, bridge=self.bridge, db_path=self.db_path,
@@ -192,7 +227,7 @@ class SequentialTradingPipeline:
         EV first. Those that fail it are logged and dropped."""
         ranked = []
         for candidate in candidates:
-            if candidate.final_ev < self.min_ev_threshold:
+            if candidate.final_ev < float(self.config.min_ev):
                 self._reject("REJECTED", candidate, {
                     "market_name": candidate.question,
                     "reason": "EV below dynamic threshold",
@@ -200,7 +235,7 @@ class SequentialTradingPipeline:
                     "ev_no": round(candidate.ev_no, 4),
                     "side": candidate.side,
                     "ev": round(candidate.final_ev, 4),
-                    "threshold": self.min_ev_threshold,
+                    "threshold": float(self.config.min_ev),
                     **self._analytics_log_fields(candidate),
                 })
                 continue
@@ -210,7 +245,7 @@ class SequentialTradingPipeline:
     def _entries_exhausted(self) -> bool:
         """No further entry can go through this tick: cash is gone, or the
         Account refuses the next Stake (budget spent, trade count reached)."""
-        return self.account.cash < self.safe_minimum or isinstance(self.account.reserve(), Refused)
+        return self.account.cash < SAFE_MINIMUM_USD or isinstance(self.account.reserve(), Refused)
 
     def _stage_evaluate_ev(self, market, hunter) -> CandidateTrade | None:
         token_id = str(getattr(market, "market_id", "") or "")
@@ -250,7 +285,7 @@ class SequentialTradingPipeline:
         # Pricing (market-anchored interpolation between market and brain) is
         # computed inside evaluate() — see brains/base.py.
         signal = brain.evaluate(
-            market, live_truth, min_ev=self.min_ev_threshold,
+            market, live_truth, min_ev=float(self.config.min_ev),
             entry_k=self.config.entry_k,
         )
 
@@ -323,13 +358,13 @@ class SequentialTradingPipeline:
     def _stage_risk_and_budget(self, candidate: CandidateTrade):
         cash_balance = self.account.cash
 
-        if cash_balance < self.safe_minimum:
+        if cash_balance < SAFE_MINIMUM_USD:
             self.bridge.status = "Portfolio Management Mode (cash below $1.00)"
             self.log_func("PORTFOLIO-MODE", "Pipeline", "cash_guard", {
                 "reason": "insufficient_cash_for_new_entries",
                 "cash": round(cash_balance, 4),
                 "open_positions_value": round(self.account.snapshot().open_position_value, 4),
-                "minimum_required_cash": round(self.safe_minimum, 4),
+                "minimum_required_cash": round(SAFE_MINIMUM_USD, 4),
             })
             return 0.0, None
 
@@ -379,7 +414,7 @@ class SequentialTradingPipeline:
             # The most the cash covers with its fee, in whole cents.
             affordable = available_cash / (1.0 + most_fee_on_buy(schedule, 1.0))
             approved_bet = min(desired_bet, math.floor(affordable * 100.0) / 100.0)
-        if approved_bet < self.safe_minimum:
+        if approved_bet < SAFE_MINIMUM_USD:
             return self._reject("REJECTED", candidate, {
                 "market_name": candidate.question,
                 "reason": "insufficient_cash",
@@ -392,7 +427,7 @@ class SequentialTradingPipeline:
         if approved_bet < desired_bet:
             self.log_func("BET-DOWNSIZE", candidate.asset_type, candidate.token_id, {
                 "market_name": candidate.question,
-                "reason": "using available cash instead of standard bet size",
+                "reason": "using available cash instead of the Stake",
                 "desired_bet": round(desired_bet, 4),
                 "actual_bet": round(approved_bet, 4),
                 "available_cash": round(available_cash, 4),
@@ -422,6 +457,7 @@ class SequentialTradingPipeline:
             pre_prob=float(candidate.pre_prob),
             post_prob=float(candidate.post_prob),
             edge=candidate.edge,
+            entry_k=candidate.entry_k,
             at=self._stamp(),
         )
 
@@ -487,7 +523,7 @@ class SequentialTradingPipeline:
                 **self._analytics_log_fields(candidate),
                 "executed": bool(executed),
                 "total_equity": round(float(total_equity), 4),
-                "max_bet_size_usd": round(float(self.max_bet_size_usd), 2),
+                "max_bet_size_usd": round(float(self.config.max_bet_size_usd), 2),
                 "target_bet_usd": round(float(approved_bet), 2),
                 "available_cash": round(float(risk_context.get("available_cash", 0.0)), 2),
                 "spent_today": round(float(account.spent_today), 2),
@@ -517,6 +553,12 @@ class SequentialTradingPipeline:
         status), then new entries (unless paused): every market found is
         evaluated, and those clearing MIN_EV are entered best-EV-first until
         the Account refuses (budget, trade count) or cash runs out."""
+        try:
+            await self._tick()
+        finally:
+            self.log_func.end_tick()
+
+    async def _tick(self):
         self.account.daily_reset(self.clock())
 
         self._apply_mode_request()

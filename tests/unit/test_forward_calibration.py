@@ -59,6 +59,21 @@ def test_entry_is_scored_on_its_resolved_market_and_unresolved_is_pending():
     assert [e["token_id"] for e in result["pending"]] == ["tok-b"]
 
 
+def test_each_market_is_looked_up_once_however_many_entries_it_has():
+    looked_up = []
+
+    def lookup(condition_id):
+        looked_up.append(condition_id)
+        return {"0xresolved": 1.0, "0xopen": None}[condition_id]
+
+    entries = [_entry("tok-a", "0xresolved"), _entry("tok-b", "0xresolved"),
+               _entry("tok-c", "0xopen"), _entry("tok-d", "0xopen")]
+    result = score_entries(entries, lookup_outcome=lookup)
+
+    assert sorted(looked_up) == ["0xopen", "0xresolved"]
+    assert len(result["scored"]) == 2 and len(result["pending"]) == 2
+
+
 def _fake_gamma(markets_by_condition):
     """A Gamma /markets getter over fixture markets, keyed by condition id."""
     def get_json(url, params):

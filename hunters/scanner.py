@@ -42,7 +42,7 @@ class PolymarketScannerHunter:
         found: List[Tuple[MarketData, object]] = []
 
         for hunter in self.hunters:
-            for market in hunter.hunt():
+            for market in hunter.hunt(log_func):
                 expiry_hint = (
                     getattr(market, "expiry_date", None)
                     or getattr(market, "question", None)

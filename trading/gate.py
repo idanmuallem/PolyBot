@@ -7,11 +7,11 @@
 - the post-exit cooldown, which the Gate owns.
 
 `can_exit(position)` answers Ok or Skip(reason) for every exit path
-(take-profit, stop-loss, portfolio cull, opportunity swap,
-free-up-capital): a token with a sell order whose fill is
-still unread (Ledger) isn't sold again until it is read. Each path reports its sell attempt with
-`record_exit_attempt`, which counts failures toward the attempt cap and
-starts the post-exit cooldown on a sale.
+(take-profit, stop-loss, Opportunity swap): a token with a sell order whose
+fill is still unread (Ledger) isn't sold again until it is read. Each path
+reports its sell attempt with `record_exit_attempt`, which counts failures
+toward the attempt cap and starts the post-exit cooldown once a sale closes
+the whole position.
 
 Ok is truthy and Skip is falsy; callers check with `isinstance`.
 """
@@ -114,15 +114,18 @@ class Gate:
                 return Skip(SELL_ORDER_UNREAD)
         return Ok()
 
-    def record_exit_attempt(self, position, sold: bool, reason: str) -> bool:
-        """Report one sell attempt. Returns True when this failure is the
-        one that reaches the attempt cap (it happens once per token)."""
+    def record_exit_attempt(self, position, sold: bool, reason: str, closed: bool = True) -> bool:
+        """Report one sell attempt. *closed* says whether a sale closed the
+        whole position; the post-exit cooldown starts only then (after a
+        partial sale the rest is still held). Returns True when this failure
+        is the one that reaches the attempt cap (it happens once per token)."""
         token = _token_of(position)
         if not token:
             return False
         if sold:
             self._exit_attempts.pop(token, None)
-            self._exit_cooldowns[token] = datetime.now(timezone.utc) + timedelta(hours=EXIT_COOLDOWN_HOURS)
+            if closed:
+                self._exit_cooldowns[token] = datetime.now(timezone.utc) + timedelta(hours=EXIT_COOLDOWN_HOURS)
             return False
         attempts = self._exit_attempts.get(token, 0) + 1
         self._exit_attempts[token] = attempts

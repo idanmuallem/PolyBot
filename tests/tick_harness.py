@@ -169,7 +169,7 @@ def make_tick_pipeline(
     ctx.scanner = scanner or QuietScanner()
     ctx.portfolio_manager = PortfolioManager(
         bridge=bridge, executor=ctx.executor, config=config,
-        hunter=ctx.scanner, db_path=db_path, ledger=ctx.ledger, venues=ctx.venues,
+        hunter=ctx.scanner, db_path=db_path, ledger=ctx.ledger, venues=ctx.venues, clock=clock,
     )
     pipeline = SequentialTradingPipeline(ctx=ctx, log_func=log_func, delay=0.01, clock=clock)
     return pipeline, ctx, rows
