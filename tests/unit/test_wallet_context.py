@@ -156,7 +156,7 @@ def _stub_venues(monkeypatch, paper=None, live=None):
 def _live_stub():
     from tests.unit.test_clob_venue import StubClobClient
     from trading.clob_venue import ClobVenue
-    return ClobVenue(client=StubClobClient(balance="55"), proxy_address="", http_get=None)
+    return ClobVenue(client=StubClobClient(balance="55000000"), proxy_address="", http_get=None)
 
 
 def test_live_run_without_a_usable_clob_client_fails_at_startup(tmp_path, monkeypatch):

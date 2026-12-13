@@ -51,7 +51,7 @@ Only what the repo confirms:
 - Positions are queried by the proxy wallet address (`user={proxy_address}`, `trading/clob_venue.py`), never by display name.
 - Gamma `/events` paginates with `limit=100` and `offset` (`hunters/base.py`).
 - Data API `/trades` has no time-range filter, only offset pagination, newest first; deep history needs offset search (`scripts/backtest_crypto_brain.py`).
-- `PolymarketClient` and `hunters/base.py` hold the Gamma calls; `clob_venue.py` holds the CLOB and Data API calls. Check those before adding another endpoint.
+- `hunters/base.py` holds the Gamma calls; `clob_venue.py` holds the CLOB and Data API calls. Check those before adding another endpoint.
 
 ## Known defects (do not silently "fix" these)
 

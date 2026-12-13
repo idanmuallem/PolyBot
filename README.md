@@ -147,8 +147,7 @@ PolyBot/
 │   ├── wallet_context.py       # WalletContext: one wallet's config + bridge + db_path
 │   ├── wallet_manager.py       # build_wallet_runtime(): wires a WalletContext's components
 │   ├── bridge.py               # DataBridge: per-wallet live state
-│   ├── fees.py                 # Fee model
-│   └── polymarket_client.py    # PolymarketClient: Gamma API + CLOB balance
+│   └── fees.py                 # Fee model
 ├── hunters/                    # Market discovery
 │   ├── base.py                 # BaseHunter + Gamma pagination
 │   ├── scanner.py              # PolymarketScannerHunter

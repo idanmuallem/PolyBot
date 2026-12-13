@@ -241,3 +241,25 @@ def test_switching_venue_starts_the_drawdown_baseline_from_the_new_venues_equity
 
     live._cash = 30.0                     # a real 40% drawdown on live still trips it
     assert account.refresh().drawdown_paused is True
+
+
+def test_restart_does_not_clear_a_breached_drawdown_breaker(ledger):
+    """A new Account over the same Ledger keeps the peak: still paused."""
+    venue = FakeVenue(cash=100.0)
+    first = _account(venue, ledger)
+    first.refresh()
+    venue._cash = 70.0                         # 30% below the 100 peak
+    assert first.refresh().drawdown_paused is True
+
+    snap = _account(venue, ledger).refresh()   # restart: a fresh Account
+
+    assert snap.peak_equity == pytest.approx(100.0)
+    assert snap.drawdown_paused is True
+
+
+def test_a_stored_peak_is_kept_per_venue(ledger):
+    paper, live = FakeVenue(cash=100.0), FakeVenue(cash=40.0)
+    live.name = "live"
+    _account(paper, ledger).refresh()
+
+    assert _account(live, ledger).refresh().peak_equity == pytest.approx(40.0)
