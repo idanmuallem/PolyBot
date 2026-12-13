@@ -4,14 +4,15 @@
 
 - holdings in the Ledger (so the answer survives restarts), on either side
   of the market, matched by YES/NO token and by (condition_id, side);
-- the post-exit cooldown, which the Gate owns.
+- the post-exit cooldown, derived from the Ledger's recorded full exits
+  (so it survives restarts too).
 
 `can_exit(position)` answers Ok or Skip(reason) for every exit path
 (take-profit, stop-loss, Opportunity swap): a token with a sell order whose
 fill is still unread (Ledger) isn't sold again until it is read. Each path
 reports its sell attempt with `record_exit_attempt`, which counts failures
-toward the attempt cap and starts the post-exit cooldown once a sale closes
-the whole position.
+toward the attempt cap (stored in the Ledger, so the cap survives restarts)
+and starts the post-exit cooldown once a sale closes the whole position.
 
 Ok is truthy and Skip is falsy; callers check with `isinstance`.
 """
@@ -71,12 +72,15 @@ class Gate:
         self,
         ledger,
         venue_name_fn: Optional[Callable[[], str]] = None,
+        clock: Optional[Callable[[], datetime]] = None,
     ):
         """`ledger` may be None (nothing is held). `venue_name_fn()` names
         the active venue ("paper" | "live"); when given, holdings recorded
-        on the other venue don't count."""
+        on the other venue don't count. `clock()` is the cooldown's "now";
+        default: UTC now (the documented exception to the pipeline clock)."""
         self._ledger = ledger
         self._venue_name_fn = venue_name_fn
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._exit_attempts: dict = {}  # token_id -> consecutive failed sells
         self._exit_cooldowns: dict = {}  # token_id -> earliest re-entry time (UTC)
 
@@ -105,7 +109,7 @@ class Gate:
         """May this position be sold now? Every exit path asks before
         selling, and reports the outcome with `record_exit_attempt`."""
         token = _token_of(position)
-        attempts = self._exit_attempts.get(token, 0)
+        attempts = self._attempts(token)
         if token and attempts >= MAX_EXIT_ATTEMPTS:
             return Skip(EXIT_ATTEMPTS_EXHAUSTED, {"attempts": attempts})
         if token and self._ledger is not None:
@@ -123,21 +127,45 @@ class Gate:
         if not token:
             return False
         if sold:
-            self._exit_attempts.pop(token, None)
+            self._set_attempts(token, 0)
             if closed:
-                self._exit_cooldowns[token] = datetime.now(timezone.utc) + timedelta(hours=EXIT_COOLDOWN_HOURS)
+                self._exit_cooldowns[token] = self._clock() + timedelta(hours=EXIT_COOLDOWN_HOURS)
             return False
-        attempts = self._exit_attempts.get(token, 0) + 1
-        self._exit_attempts[token] = attempts
+        attempts = self._attempts(token) + 1
+        self._set_attempts(token, attempts)
         return attempts == MAX_EXIT_ATTEMPTS
 
     def exit_cooldown_until(self, token_id: str) -> Optional[datetime]:
-        """When the token's post-exit cooldown ends, or None if it has none.
-        Expired entries are pruned on access."""
-        now = datetime.now(timezone.utc)
+        """When the token's post-exit cooldown ends, or None if it has none:
+        24h after the later of this run's full exit and the Ledger's last
+        recorded full exit. Expired entries are pruned on access."""
+        now = self._clock()
         for tok in [t for t, until in self._exit_cooldowns.items() if now >= until]:
             del self._exit_cooldowns[tok]
-        return self._exit_cooldowns.get(str(token_id))
+        until = self._exit_cooldowns.get(str(token_id))
+        if self._ledger is not None:
+            exited = self._ledger.last_full_exit(str(token_id), venue=self._venue())
+            if exited is not None:
+                recorded = exited + timedelta(hours=EXIT_COOLDOWN_HOURS)
+                if recorded > now and (until is None or recorded > until):
+                    until = recorded
+        return until
+
+    def _venue(self) -> Optional[str]:
+        return self._venue_name_fn() if self._venue_name_fn is not None else None
+
+    def _attempts(self, token: str) -> int:
+        if self._ledger is not None:
+            return self._ledger.exit_attempts(token, venue=self._venue() or "")
+        return self._exit_attempts.get(token, 0)
+
+    def _set_attempts(self, token: str, attempts: int) -> None:
+        if self._ledger is not None:
+            self._ledger.set_exit_attempts(token, attempts, venue=self._venue() or "")
+        elif attempts:
+            self._exit_attempts[token] = attempts
+        else:
+            self._exit_attempts.pop(token, None)
 
     # ------------------------------------------------------------------
 

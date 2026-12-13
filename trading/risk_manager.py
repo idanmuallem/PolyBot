@@ -49,7 +49,7 @@ class PortfolioManager:
         # the Gate (trading/gate.py). Every exit path here asks
         # gate.can_exit before selling and reports the outcome; the pipeline
         # asks the same Gate before entering.
-        self.gate = gate if gate is not None else Gate(ledger, venue_name_fn=self._venue_name)
+        self.gate = gate if gate is not None else Gate(ledger, venue_name_fn=self._venue_name, clock=self.clock)
 
     def refresh_positions(self):
         """Re-read the open positions risk works from (bridge.current_portfolio)
