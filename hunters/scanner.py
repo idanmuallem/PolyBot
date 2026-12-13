@@ -2,12 +2,6 @@
 Polymarket module: market scanner/coordinator.
 
 - PolymarketScannerHunter : coordinator that runs discovery and pricing passes across hunters.
-
-PolymarketClient (the HTTP wrapper for Gamma API event search and CLOB
-balance fetching) moved to core/polymarket_client.py — it doesn't need
-CryptoHunter/scipy-pricing, so callers that only want it (e.g. the dashboard)
-shouldn't have to import this whole hunting/pricing module to get it. Import
-it from core.polymarket_client instead.
 """
 
 from typing import List, Optional, Tuple

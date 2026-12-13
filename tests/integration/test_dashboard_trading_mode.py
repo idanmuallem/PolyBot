@@ -6,6 +6,7 @@ tmp_path. No network, no config/.env.
 """
 import importlib
 import sys
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -43,7 +44,8 @@ def db(st, tmp_path, monkeypatch):
     monkeypatch.setattr("core.runtime_env.load_dotenv", lambda *a, **k: False)
     monkeypatch.setattr("core.trading_config.load_dotenv", lambda *a, **k: False)
     monkeypatch.setattr(
-        "core.polymarket_client.PolymarketClient.get_proxy_balance", lambda *a, **k: 0.0,
+        "trading.clob_venue.ClobVenue.from_config",
+        lambda *a, **k: SimpleNamespace(cash=lambda: 0.0),
     )
     monkeypatch.delenv("WALLET_CONFIG_PATH", raising=False)
     monkeypatch.delenv("DEPLOYMENT_ENV", raising=False)
