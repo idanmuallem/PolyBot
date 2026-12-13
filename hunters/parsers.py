@@ -37,35 +37,53 @@ def extract_economy_strike(question: str, anchor_val: float) -> Optional[float]:
 
 # ── Crypto ───────────────────────────────────────────────────────────────────
 
+_MONTHS = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
+           r"|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
+# "December 31, 2026", "Dec 31st", "March 3" - a date, never a strike
+_DATE = re.compile(rf"\b{_MONTHS}\.?\s+\d{{1,2}}(?:st|nd|rd|th)?\b(?:,?\s*(?:19|20)\d{{2}}\b)?", re.I)
+_YEAR = re.compile(r"(?<![\d,.$])\b(?:19|20)\d{2}\b(?![\d,])")
+_NUM = r"(\d[\d,]*(?:\.\d+)?)([kmb])?(?![A-Za-z0-9])"
+_DOLLAR = re.compile(r"\$\s*" + _NUM, re.I)
+_ARROW = re.compile(r"[↑↓]\s*\$?\s*" + _NUM, re.I)
+_BARE = re.compile(r"(?<![\w$.,])" + _NUM, re.I)
+_SUFFIX = {"k": 1e3, "m": 1e6, "b": 1e9}
+
+
+def _values(pattern: "re.Pattern", text: str) -> list:
+    out = []
+    for m in pattern.finditer(text):
+        try:
+            val = float(m.group(1).replace(",", "").rstrip("."))
+        except ValueError:
+            continue
+        out.append(val * _SUFFIX.get((m.group(2) or "").lower(), 1))
+    return out
+
+
 def extract_crypto_strike(text: str, anchor: float) -> Optional[float]:
-    """Return the most logical crypto strike from market text."""
+    """Return the strike stated in crypto market text.
+
+    Explicit prices win: `$`-prefixed amounts first, then the value after a
+    ↑/↓ group marker, then bare numbers. Dates and years are removed first,
+    `k`/`M`/`B` suffixes are expanded, and within a tier the candidate closest
+    to *anchor* (within 0.05x-50x of it) is chosen.
+    """
     if not text:
         return None
 
-    clean = text.upper()
-    for y in ["2024", "2025", "2026", "2027", "2028"]:
-        clean = clean.replace(y, "")
-    clean = clean.replace(",", "").replace("$", "")
-    clean = re.sub(r"(\d+)M", r"\g<1>000000", clean)
-    clean = re.sub(r"(\d+)B", r"\g<1>000000000", clean)
-
-    matches = re.findall(r"(\d+(?:\.\d+)?)", clean)
-    if not matches:
-        print(f"[Parser] FAILED to extract strike from: {text}")
-        return None
-
-    try:
-        numbers = [float(m) for m in matches]
+    dated = _DATE.sub(" ", text)
+    tiers = (
+        _values(_DOLLAR, dated),
+        _values(_ARROW, dated),
+        _values(_BARE, _YEAR.sub(" ", dated)),
+    )
+    for numbers in tiers:
         if anchor and anchor > 0:
-            valid = [n for n in numbers if 0.05 <= n / anchor <= 50.0]
-        else:
-            valid = numbers
+            numbers = [n for n in numbers if 0.05 <= n / anchor <= 50.0]
+        if numbers:
+            if anchor and anchor > 0:
+                return min(numbers, key=lambda x: abs(x - anchor))
+            return max(numbers)
 
-        if not valid:
-            print(f"[Parser] FAILED sanity check (all numbers were dates/noise): {text}")
-            return None
-
-        return min(valid, key=lambda x: abs(x - anchor)) if anchor and anchor > 0 else max(valid)
-    except Exception as e:
-        print(f"[Parser] Exception during parsing: {e}")
-        return None
+    print(f"[Parser] FAILED to extract strike from: {text}")
+    return None

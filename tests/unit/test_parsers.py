@@ -65,3 +65,46 @@ def test_window_filter_rejects_far_values():
 def test_economy_window_accepts_close_value():
     result = extract_economy_strike("Will rate fall to 4.0%?", 4.25)
     assert result == 4.0
+
+
+# ── extract_crypto_strike: real Gamma strings (#75) ───────────────────────────
+
+def test_sol_day_of_month_is_not_the_strike():
+    text = "What price will Solana hit in 2026? ↑ 90 Will Solana reach $90 by December 31, 2026?"
+    assert extract_crypto_strike(text, 57.94) == 90.0
+
+
+def test_sol_down_group_item():
+    text = "What price will Solana hit in 2026? ↓ 40 Will Solana dip to $40 by December 31, 2026?"
+    assert extract_crypto_strike(text, 57.94) == 40.0
+
+
+def test_k_suffix_dollar():
+    assert extract_crypto_strike("Will Bitcoin reach $150k in December?", 95_000.0) == 150_000.0
+
+
+def test_k_suffix_uppercase_and_decimal():
+    assert extract_crypto_strike("Will Bitcoin dip to $82.5K by December 31?", 95_000.0) == 82_500.0
+
+
+def test_billion_suffix_kept():
+    assert extract_crypto_strike("Will BTC market cap hit $2B?", 1_000_000_000.0) == 2_000_000_000.0
+
+
+def test_eth_arrow_item_with_comma_value():
+    text = "What price will Ethereum hit in December? ↑ 4,500 Will Ethereum reach $4,500 by December 31?"
+    assert extract_crypto_strike(text, 3_200.0) == 4_500.0
+
+
+def test_btc_down_arrow_without_dollar_sign():
+    text = "What price will Bitcoin hit in 2026? ↓ 70,000"
+    assert extract_crypto_strike(text, 95_000.0) == 70_000.0
+
+
+def test_dollar_amount_beats_closer_bare_number():
+    # 31 is a day of month; spot-closest bare number must not win over the $ amount
+    assert extract_crypto_strike("Will SOL hit $90 by December 31?", 31.0) == 90.0
+
+
+def test_future_year_is_not_a_strike():
+    assert extract_crypto_strike("Will Bitcoin reach $120,000 by 2031?", 95_000.0) == 120_000.0
