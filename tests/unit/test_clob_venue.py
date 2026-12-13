@@ -230,9 +230,10 @@ def test_sell_rejected_order_reports_failure_and_logs_sell_error():
 # -- cash ---------------------------------------------------------------------
 
 @pytest.mark.parametrize("raw, expected", [
-    ("12.5", 12.5),
-    ("12500000", 12.5),          # micro-USDC
-    ({"balance": "7"}, 7.0),
+    ("500000", 0.5),             # under $1 must not read as $500,000
+    ("25000000", 25.0),          # micro-USDC
+    ("0", 0.0),
+    ({"balance": "7000000"}, 7.0),
 ])
 def test_cash_reads_collateral_balance(raw, expected):
     assert _venue(StubClobClient(balance=raw)).cash() == pytest.approx(expected)
