@@ -4,7 +4,7 @@ One owner for "what do I hold, what did it cost, and what did I make". Lives
 in the wallet's trades database alongside hunt_history, which goes back to
 being a diagnostics-only event log (see spec #12).
 
-Three tables:
+Four tables:
   positions — one row per position opened, with its entry details. Open
               until sold down to zero shares, resolved or expired.
   trades    — one row per trade event: an entry fill (BUY), a sale (SELL),
@@ -13,6 +13,8 @@ Three tables:
               orders that never filled. Every row is tagged with venue (paper | live) and
               strategy tag (crypto; old databases
               also hold the retired "arbitrage").
+  peak_equity — the highest equity seen per venue, so the drawdown breaker
+              survives a restart (see trading/account.py).
   sell_orders — one row per sell order accepted but not yet read (live),
               until what it sold is known (see trading/sell_orders.py).
 
@@ -95,6 +97,12 @@ _SCHEMA = (
         market_name   TEXT,
         placed_at     TEXT NOT NULL,
         PRIMARY KEY (venue, order_id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS peak_equity (
+        venue  TEXT PRIMARY KEY,
+        peak   REAL NOT NULL
     )
     """,
 )
@@ -411,6 +419,18 @@ class Ledger:
         with self._connect() as conn:
             rows = conn.execute(sql + " ORDER BY placed_at", params).fetchall()
         return [SellOrder(**{f.name: r[f.name] for f in fields(SellOrder)}) for r in rows]
+
+    def peak_equity(self, venue: str) -> Optional[float]:
+        """The highest equity recorded for *venue*, or None if none yet."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT peak FROM peak_equity WHERE venue = ?", (str(venue),)).fetchone()
+        return float(row[0]) if row else None
+
+    def record_peak_equity(self, venue: str, peak: float) -> None:
+        """Store *peak* as *venue*'s highest equity (engine only)."""
+        with self._connect() as conn:
+            conn.execute("INSERT OR REPLACE INTO peak_equity (venue, peak) VALUES (?, ?)",
+                         (str(venue), float(peak)))
 
     def spent_on(self, day: str) -> float:
         """Total $ of entry fills recorded on `day` ("YYYY-MM-DD", the date
