@@ -7,11 +7,11 @@
 - the post-exit cooldown, which the Gate owns.
 
 `can_exit(position)` answers Ok or Skip(reason) for every exit path
-(take-profit, stop-loss, edge decay, EV convergence, portfolio cull,
-opportunity swap, free-up-capital): a token with a sell order whose fill is
-still unread (Ledger) isn't sold again until it is read. Each path reports its sell attempt with
-`record_exit_attempt`, which counts failures toward the attempt cap and
-starts the post-exit cooldown on a sale.
+(take-profit, stop-loss, Opportunity swap): a token with a sell order whose
+fill is still unread (Ledger) isn't sold again until it is read. Each path
+reports its sell attempt with `record_exit_attempt`, which counts failures
+toward the attempt cap and starts the post-exit cooldown once a sale closes
+the whole position.
 
 Ok is truthy and Skip is falsy; callers check with `isinstance`.
 """
@@ -52,13 +52,12 @@ SELL_ORDER_UNREAD = "sell_order_unread"
 # consecutive failed sells of one token, by any exit path, stop trying.
 MAX_EXIT_ATTEMPTS = 5
 
-# After a sale, block re-entry on that token for this long. Without it, an
-# EV estimate that oscillates across both the entry bar and min_hold_ev made
-# the bot buy, exit and re-buy the same market (one token was bought 5x and
-# EV-converge-sold 3x for -$9.50). Take-profit exits are exempt: a
-# profitable exit means the model was right, so re-entry is legitimate.
+# After a sale, by any exit, block re-entry on that token for this long.
+# Without it the bot bought, exited and re-bought the same market (one token
+# was bought 5x and sold 3x for -$9.50). Take-profit is no exception: selling
+# at the bid and buying back at the ask on the next tick, with no new
+# information, only pays the spread.
 EXIT_COOLDOWN_HOURS = 24
-NO_COOLDOWN_REASONS = frozenset({"TAKE-PROFIT"})
 
 
 def _token_of(position) -> str:
@@ -115,18 +114,18 @@ class Gate:
                 return Skip(SELL_ORDER_UNREAD)
         return Ok()
 
-    def record_exit_attempt(self, position, sold: bool, reason: str) -> bool:
-        """Report one sell attempt. Returns True when this failure is the
-        one that reaches the attempt cap (it happens once per token)."""
+    def record_exit_attempt(self, position, sold: bool, reason: str, closed: bool = True) -> bool:
+        """Report one sell attempt. *closed* says whether a sale closed the
+        whole position; the post-exit cooldown starts only then (after a
+        partial sale the rest is still held). Returns True when this failure
+        is the one that reaches the attempt cap (it happens once per token)."""
         token = _token_of(position)
         if not token:
             return False
         if sold:
             self._exit_attempts.pop(token, None)
-            if reason not in NO_COOLDOWN_REASONS:
-                self._exit_cooldowns[token] = (
-                    datetime.now(timezone.utc) + timedelta(hours=EXIT_COOLDOWN_HOURS)
-                )
+            if closed:
+                self._exit_cooldowns[token] = datetime.now(timezone.utc) + timedelta(hours=EXIT_COOLDOWN_HOURS)
             return False
         attempts = self._exit_attempts.get(token, 0) + 1
         self._exit_attempts[token] = attempts

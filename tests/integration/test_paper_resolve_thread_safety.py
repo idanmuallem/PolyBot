@@ -30,7 +30,7 @@ async def test_paper_resolution_settles_closed_market_on_the_loop_thread(tmp_pat
     # Built (and its sqlite connection opened) on this, the loop's, thread.
     venue, exchange = make_paper_venue(tmp_path / "paper_trading", 1000.0)
     exchange.list_market(BTC, yes_price=0.40)
-    assert venue.buy(BTC, "YES", 20.0) is True
+    assert venue.buy(BTC, "YES", 20.0) == pytest.approx(50.0)
     exchange.close_market(BTC, "YES")
     pipeline, _, rows = make_tick_pipeline(tmp_path, paper=venue)
 

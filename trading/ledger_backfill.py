@@ -179,7 +179,8 @@ class _Replay:
             token_id=fill.token, condition_id=None, side=side, shares=shares, price=price,
             venue=_BUY_VENUE[fill.level], strategy="crypto", asset_type=track.asset_type,
             market_name=p.get("market_name"), pre_prob=_num(p.get("pre_prob")),
-            post_prob=post_prob, wang_edge=_num(p.get("wang_edge")), at=track.ts,
+            # Pre-Ledger TRACK rows logged the edge under its old name.
+            post_prob=post_prob, edge=_num(p.get("wang_edge")), at=track.ts,
         )
         self.ever_opened.add(fill.token)
         self.recorded += 1

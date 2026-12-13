@@ -8,22 +8,22 @@ from core.models import MarketData
 from .parsers import extract_economy_strike
 from .clients.fred import FredClient
 
-from .base import BasePolymarketHunter
+from .base import BasePolymarketHunter, match_whole_word
 
 
 class EconomyHunter(BasePolymarketHunter):
     """Hunt markets related to economic indicators (Fed Rate, CPI, etc.).
 
-    Anchor: FRED API (St. Louis Federal Reserve) via FredClient.
+    Discovery reads Gamma events tagged `economy`. Anchor: FRED API
+    (St. Louis Federal Reserve) via FredClient.
     """
 
-    KEYWORD_INDICATOR_MAP = {
-        "inflation": "CPI",
-        "cpi": "CPI",
-        "consumer price": "CPI",
-        "fed funds": "FedRate",
-        "fed rate": "FedRate",
-        "federal funds": "FedRate",
+    TAG_SLUG = "economy"
+
+    # Indicator -> whole words that name it in an event title/slug.
+    _INDICATOR_WORDS = {
+        "CPI": ("inflation", "cpi", "consumer price"),
+        "FedRate": ("fed funds", "fed rate", "federal funds"),
     }
 
     DEFAULT_INDICATORS = ["FedRate"]
@@ -44,35 +44,12 @@ class EconomyHunter(BasePolymarketHunter):
     def extract_strike(self, text: str, anchor_val: float) -> Optional[float]:
         return extract_economy_strike(text, anchor_val)
 
-    def get_search_aliases(self) -> list:
-        aliases = set(self.KEYWORD_INDICATOR_MAP.keys())
-        aliases.update(name.lower() for name in self.fred_client.FRED_SERIES_MAP.keys())
-        return list(aliases)
+    def match_asset(self, event) -> Optional[str]:
+        words = {i: w for i, w in self._INDICATOR_WORDS.items() if i in self.indicators}
+        return match_whole_word(f"{event.get('title', '')} {event.get('slug', '')}", words)
 
-    def hunt(self, skip_ids: list = None, add_cooldown_func=None) -> Optional[MarketData]:
-        if skip_ids is None:
-            skip_ids = []
-
-        print(f"[EconomyHunter] Starting hunt: {len(self.indicators)} indicators, {len(skip_ids)} skipped")
-
-        for indicator in self.indicators:
-            anchor_val = self.fred_client.get_latest_value(indicator)
-            if anchor_val is None:
-                print(f"[EconomyHunter] No anchor for {indicator}, skipping")
-                continue
-
-            found = self._scan_polymarket(
-                anchor_val,
-                indicator,
-                skip_ids=skip_ids,
-                add_cooldown_func=add_cooldown_func,
-            )
-            if found:
-                print(f"[EconomyHunter] Found market: {found.market_name}")
-                return found
-
-        print("[EconomyHunter] No markets found")
-        return None
+    def anchor_for(self, asset: str) -> Optional[float]:
+        return self.fred_client.get_latest_value(asset)
 
     def get_live_truth(self, market: MarketData) -> Optional[float]:
         if not market or not market.asset_type.startswith("Economy::"):

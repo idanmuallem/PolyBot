@@ -1,9 +1,8 @@
-"""The end-of-tick step: settle resting entries, reconcile the Venue with the
-Ledger, then publish status for the dashboard.
+"""The end-of-tick step: reconcile the Venue with the Ledger, then publish
+status for the dashboard.
 
-Reconcile may change the Ledger (resting-entry settlement), so it runs before
-the status is published. The pipeline calls it every tick, before any early
-return, including while drawdown-paused.
+The pipeline calls it every tick, before any early return, including while
+drawdown-paused.
 """
 
 from typing import Callable
@@ -13,21 +12,17 @@ from store import writer as store_writer
 
 
 class EndOfTick:
-    def __init__(self, *, executor, ledger, bridge, db_path, active_venue: Callable, clock: Callable, log_func):
-        self.executor = executor
+    def __init__(self, *, ledger, bridge, db_path, active_venue: Callable, log_func):
         self.ledger = ledger
         self.bridge = bridge
         self.db_path = db_path
         self._active_venue = active_venue
-        self.clock = clock
         self.log_func = log_func
         self._last_drift = None  # last logged Venue/Ledger drift (see _reconcile())
         self._positions_unavailable = False  # outage logged (see _reconcile())
 
     def run(self, account) -> None:
-        """Settle, reconcile, publish. *account* is this tick's Account
-        snapshot. Resting-entry settlement runs inside the reconcile, once
-        the Venue's holdings are read: an outage skips both, as before."""
+        """Reconcile, publish. *account* is this tick's Account snapshot."""
         self._reconcile()
         self._publish_status(account)
 
@@ -60,8 +55,7 @@ class EndOfTick:
         flood the event log every tick.
 
         While the Venue can't read its positions (PositionsUnavailable)
-        the tick's reconcile is skipped, unfilled entries included: an
-        outage is not absence. It is logged once per outage
+        the tick's reconcile is skipped: an outage is not absence. It is logged once per outage
         (RECONCILE-UNAVAILABLE).
         """
         venue = self._active_venue()
@@ -87,9 +81,6 @@ class EndOfTick:
 
         # An unread sell order accounts for the difference until it is read.
         selling = {o.token_id for o in self.ledger.sell_orders(venue=venue.name)}
-
-        if self.executor.settle_resting_entries(self.log_func, self.clock()):
-            ledger_shares = {h.token_id: float(h.shares) for h in self.ledger.open_positions(venue=venue.name)}
 
         venue_only = {t: n for t, n in venue_shares.items() if t not in ledger_shares and n > 0}
         ledger_only = {t: n for t, n in ledger_shares.items() if t not in venue_shares}

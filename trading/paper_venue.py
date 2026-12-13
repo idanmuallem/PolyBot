@@ -31,7 +31,7 @@ from core.fees import FeeSchedule, fee_schedule_or_assumed
 from core.models import Position
 from trading.venue import (
     LimitOrder, MarketRef, PositionsUnavailable, Resolution, SellFill, log_paper_buy,
-    log_paper_sell, log_placement_failed, most_fee_on_buy, normalize_side, report_resolution,
+    log_paper_sell, most_fee_on_buy, normalize_side, report_resolution,
 )
 
 logger = logging.getLogger(__name__)
@@ -60,7 +60,6 @@ class PaperVenue:
     name = "paper"
     settles_resolutions = True
     snapshots_equity = True
-    fills_and_kills = True
 
     def __init__(self, data_dir: Path, starting_balance: float, market_api: Any = None):
         """Open (or create) the paper account in *data_dir*.
@@ -159,7 +158,6 @@ class PaperVenue:
                 value=current_value,
                 pnl_ratio=pnl_ratio,
                 side=outcome.upper(),
-                live_ev=pnl_ratio,
             ))
 
         self._positions_cache = positions
@@ -170,33 +168,46 @@ class PaperVenue:
     def buy(
         self, market: MarketRef, side: str, usd: float,
         price: Optional[float] = None, log_func: Optional[Callable] = None,
-    ) -> bool:
+    ) -> float:
+        """Fill-and-kill: spend up to *usd* on the asks at or below *price*
+        (None: no limit); the shares bought, 0.0 when nothing filled.
+        pm_trader's market buy has no price limit, so the amount is first
+        capped at what the book offers within it."""
         log_paper_buy(log_func, market.token_for(side), normalize_side(side), usd, price)
         slug_or_id = self._slug_or_id(market, "skipping paper fill")
         if not slug_or_id:
-            return False
+            return 0.0
         outcome = normalize_side(side).lower()
         token = market.token_for(side)
         schedule = fee_schedule_or_assumed(market.fee_schedule, token)
         if float(usd) + most_fee_on_buy(schedule, usd) > self.cash():
             logger.warning(f"[PAPER] Buy failed for {slug_or_id} {outcome}: not enough cash for ${usd} plus fee")
-            return False
+            return 0.0
 
         try:
-            result = self.engine.buy(slug_or_id, outcome, float(usd))
+            amount = float(usd)
+            if price is not None:
+                pm_market = self.engine.api.get_market(slug_or_id)
+                book = self.engine.api.get_order_book(pm_market.get_token_id(outcome))
+                offered = sum(level.size * level.price for level in book.asks
+                              if level.price <= float(price) + 1e-9)
+                if offered <= 0:
+                    return 0.0
+                amount = min(amount, offered)
+            result = self.engine.buy(slug_or_id, outcome, amount, order_type="fak")
         except Exception as exc:
             logger.warning(f"[PAPER] Buy failed for {slug_or_id} {outcome}: {exc}")
-            return False
+            return 0.0
 
         self._remember_token(token, slug_or_id, outcome, schedule)
         fee = self._charge_fee(token, result.trade.avg_price, result.trade.shares)
         self._invalidate_positions()
         logger.info(
-            f"[PAPER] BUY {outcome.upper()} ${float(usd):.2f} -> "
+            f"[PAPER] BUY {outcome.upper()} ${amount:.2f} -> "
             f"{result.trade.shares:.4f} shares @ ${result.trade.avg_price:.4f} "
             f"(fee=${fee:.4f}, slippage={result.trade.slippage:.1f}bps)"
         )
-        return True
+        return float(result.trade.shares)
 
     def sell(
         self, token_id: str, shares: float,
@@ -237,87 +248,29 @@ class PaperVenue:
         )
         return SellFill(float(result.trade.shares), float(result.trade.avg_price))
 
-    # Limit orders. buy() walks the book at whatever price fills the full
-    # amount; a limit order caps the price paid, at the cost of possibly not
-    # filling at all.
-
-    def place_limit_buy(
-        self, market: MarketRef, side: str, usd: float, limit_price: float,
-        shares: Optional[float] = None, log_func: Optional[Callable] = None,
-    ) -> Optional[LimitOrder]:
-        """pm_trader orders by dollars: *shares* is not used."""
-        slug_or_id = self._slug_or_id(market, "skipping limit order")
-        if not slug_or_id:
-            log_placement_failed(log_func, market.token_for(side), "limit_order_placement_failed")
+    def best_bid(self, token_id: str) -> Optional[float]:
+        """The highest bid on the token's live book, read the way sell()
+        reads it. None for an unmapped token, a closed market, an empty
+        book or a failed read."""
+        mapping = self._token_map.get(str(token_id))
+        if not mapping:
             return None
-        outcome = normalize_side(side).lower()
-        token = market.token_for(side)
-        schedule = fee_schedule_or_assumed(market.fee_schedule, token)
-        # pm_trader would check cash for the price alone when it fills.
-        if float(usd) + most_fee_on_buy(schedule, usd) > self.cash():
-            logger.warning(f"[PAPER] Limit buy for {slug_or_id} {outcome}: not enough cash for ${usd} plus fee")
-            log_placement_failed(log_func, token, "limit_order_placement_failed")
-            return None
-
+        slug_or_id, outcome = mapping
         try:
-            order = self.engine.place_limit_order(
-                slug_or_id, outcome, "buy", float(usd), float(limit_price), order_type="gtc",
-            )
+            market = self.engine.api.get_market(slug_or_id)
+            if market.closed:
+                return None
+            book = self.engine.api.get_order_book(market.get_token_id(outcome))
+            bids = [float(level.price) for level in (book.bids or [])]
         except Exception as exc:
-            logger.warning(f"[PAPER] Limit buy placement failed for {slug_or_id} {outcome}: {exc}")
-            log_placement_failed(log_func, market.token_for(side), "limit_order_placement_failed")
+            logger.warning(f"[PAPER] Order book read failed for {slug_or_id} {outcome}: {exc}")
             return None
-
-        # Recorded even if the order never fills: an unused mapping costs
-        # nothing; only positions that exist are ever looked up through it.
-        self._remember_token(token, slug_or_id, outcome, schedule)
-        logger.info(
-            f"[PAPER] LIMIT BUY {outcome.upper()} ${float(usd):.2f} @ "
-            f"<= ${float(limit_price):.4f} -- order id {order.get('id')}"
-        )
-        return LimitOrder(id=order.get("id"), token_id=token, details={**order, "fee_schedule": schedule})
+        return max(bids) if bids else None
 
     def poll_limit_orders(self, orders: Sequence[LimitOrder]) -> Dict[Any, float]:
-        """One check_orders() pass (pm_trader fills with fill-and-kill
-        semantics: the first check that finds liquidity within the limit
-        fills and closes the order), then the shares held per order's
-        token, read fresh from the engine's ledger rather than the cache. An
-        order known only by its id is looked up in the engine's order table;
-        one that can't be read is left out."""
-        try:
-            checked = self.engine.check_orders()
-            if checked:
-                self._invalidate_positions()
-                self._charge_limit_fills(sum(1 for c in checked if c.get("action") == "filled"))
-        except Exception as exc:
-            logger.warning(f"[PAPER] check_orders failed: {exc}")
-
-        filled: Dict[Any, float] = {}
-        for order in orders:
-            try:
-                details = order.details or self._order_row(order.id)
-                condition_id, outcome = details["market_condition_id"], details["outcome"]
-                position = self.engine.db.get_position(condition_id, outcome)
-                filled[order.id] = float(position.shares) if position and not position.is_resolved else 0.0
-            except Exception as exc:
-                logger.warning(f"[PAPER] Could not read limit order {order.id}: {exc}")
-        return filled
-
-    def cancel_limit_order(self, order: LimitOrder, log_func: Optional[Callable] = None) -> bool:
-        """An order the engine rejected or expired closed without filling:
-        nothing is left to cancel, so that counts as done."""
-        try:
-            if self.engine.cancel_limit_order(order.id) is not None:
-                return True
-            return self._order_row(order.id)["status"] in ("rejected", "expired")
-        except Exception as exc:
-            logger.warning(f"[PAPER] Cancel failed for limit order {order.id}: {exc}")
-            return False
-
-    def fill_fee(self, order: LimitOrder, shares: float) -> float:
-        """At the limit price, as on the CLOB. A paper fill below the limit
-        was debited at its own price."""
-        return order.details["fee_schedule"].fee(order.details["limit_price"], shares)
+        """A paper sale reports what it sold at once (sell() never hands
+        back an order), so there is no order here to read."""
+        return {}
 
     def resolve_closed_markets(
         self,
@@ -355,13 +308,6 @@ class PaperVenue:
     # Internals
     # ------------------------------------------------------------------
 
-    def _order_row(self, order_id: Any):
-        """The engine's record of a limit order (pm_trader has no public read)."""
-        row = self.engine.db.conn.execute("SELECT * FROM limit_orders WHERE id = ?", (order_id,)).fetchone()
-        if row is None:
-            raise LookupError(f"no limit order {order_id}")
-        return dict(row)
-
     def _slug_or_id(self, market: MarketRef, what: str) -> Optional[str]:
         slug_or_id = market.slug or market.condition_id
         if not slug_or_id:
@@ -383,12 +329,6 @@ class PaperVenue:
         if fee:
             self.engine.db.update_cash(self.engine.get_account().cash - fee)
         return fee
-
-    def _charge_limit_fills(self, count: int) -> None:
-        """Charge the *count* newest trades: check_orders() has just made them."""
-        for trade in self.engine.db.get_trades(count) if count else []:
-            token = self._token_for_position(trade.market_slug, trade.outcome)
-            self._charge_fee(token, trade.avg_price, trade.shares)
 
     def _invalidate_positions(self) -> None:
         self._positions_cache_at = 0.0

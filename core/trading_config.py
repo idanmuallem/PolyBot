@@ -10,11 +10,7 @@ DEFAULT_MIN_EV = 0.20
 DEFAULT_MAX_BET_SIZE_USD = 3.0
 DEFAULT_DAILY_LIMIT_USD = 15.0
 
-# Entry-side pricing (see BaseBrain.evaluate() in brains/base.py). Distinct
-# from wang_base_lambda below, which is the oracle3-calibrated hierarchical
-# prior used only by the exit-side Wang-edge-decay check in
-# trading/risk_manager.py - changing that one would silently alter open-
-# position exit behavior, so entry calibration gets its own constant.
+# Entry-side pricing (see BaseBrain.evaluate() in brains/base.py).
 #
 # entry_k is the entry-side TRUST DIAL for brains/pricing_engine.
 # market_anchored_shrink(): post = sigmoid(logit(market) + k*(logit(brain) -
@@ -23,11 +19,10 @@ DEFAULT_DAILY_LIMIT_USD = 15.0
 # the brain's divergence from the market, in logit space. When brain ==
 # market, post == market for every k (no manufactured edge).
 #
-# This is the third entry-side design. It replaced (1) the old WANG_LAMBDA
-# probit shift (crossover bug) and (2) a shrink-toward-0.5 step + separate
+# This is the third entry-side design. It replaced (1) a probit-shift
+# transform (crossover bug) and (2) a shrink-toward-0.5 step + separate
 # model_weight blend, which manufactured a spurious YES edge on cheap markets
-# even on brain/market agreement. entry_k
-# now subsumes the old model_weight.
+# even on brain/market agreement. entry_k subsumed the old model_weight.
 #
 # Default (0.4) is a CONSERVATIVE, MARKET-LEANING starting value, not a fitted
 # calibration. Two independent analyses (historical backtest: r=-0.103,
@@ -38,11 +33,6 @@ DEFAULT_DAILY_LIMIT_USD = 15.0
 # scripts/forward_calibration.py, shows divergence predicts outcomes. Raise
 # entry_k toward 1.0 only when that evidence appears.
 DEFAULT_ENTRY_K = 0.4                # trust dial [0,1]; 0 = market only, 1 = brain only
-# DEPRECATED: model_weight is subsumed by entry_k (the market-anchored
-# interpolation is itself the market blend). Retained only so a deployed .env
-# setting MODEL_WEIGHT doesn't error; it no longer affects pricing. from_env()
-# warns if it is set. Remove after the next deploy renames the .env.
-DEFAULT_MODEL_WEIGHT = 0.40          # deprecated, unused by the entry path
 
 
 def _env_bool(name: str, default: str) -> bool:
@@ -81,20 +71,27 @@ class TradingConfig:
     min_tte_minutes: int = 60
     max_tte_days: int = 180
 
+    # The one daily budget (see trading/account.py): every entry spends the
+    # Stake (max_bet_size_usd), capped at what is left of daily_limit_usd,
+    # and at most max_daily_trades entries happen per UTC day.
     daily_limit_usd: float = DEFAULT_DAILY_LIMIT_USD
     max_bet_size_usd: float = DEFAULT_MAX_BET_SIZE_USD
 
-    crypto_daily_limit_usd: float = 50.0
-    crypto_max_daily_trades: int = 50
-
-    bankroll_usd: float = 1000.0
     min_trading_balance: float = 5.0
     trading_mode: str = "dry_run"
     paper_balance_usd: float = 1000.0
 
-    take_profit_pct: float = 0.20
-    stop_loss_pct: float = -0.50
-    min_hold_ev: float = -0.10
+    # The two exits, on (held token's best bid - entry) / entry. Provisional
+    # values: the TP/SL backtest (#85) informs the final ones.
+    take_profit_pct: float = 0.25
+    stop_loss_pct: float = -0.25
+
+    # Opportunity swap margin (trading/risk_manager.py): a held position is
+    # sold to fund an entry only when the candidate's EV beats the
+    # position's hold EV (on its bid minus fee) by at least this much. 0.10
+    # covers a round trip: two taker fees (~1.5% each at a 0.50 price, rate
+    # 0.03) plus the spread crossed on the rebuy, a few percent.
+    min_improvement: float = 0.10
 
     loop_delay_seconds: float = 2.0
     max_daily_trades: int = 10
@@ -106,22 +103,11 @@ class TradingConfig:
     # injection (see hunters/economy.py), never os.getenv().
     fred_api_key: str = ""
 
-    # Wang Transform pricing (see brains/pricing_engine.py). "legacy" bypasses
-    # the Wang adjustment entirely and uses the brain's raw EV, for comparing
-    # the two during the transition.
-    pricing_mode: str = "wang"  # "wang" or "legacy"
-    wang_base_lambda: float = 0.183  # exit-side only - see trading/risk_manager.py
-    wang_min_edge: float = 0.05  # minimum |wang_edge| (probability points) to consider a trade
-
     # Entry-side trust dial consumed by BaseBrain.evaluate() (see
-    # DEFAULT_ENTRY_K above). model_weight is DEPRECATED (subsumed by entry_k)
-    # and kept only for .env backward compatibility; it no longer affects
-    # pricing.
+    # DEFAULT_ENTRY_K above).
     entry_k: float = DEFAULT_ENTRY_K
-    model_weight: float = DEFAULT_MODEL_WEIGHT  # deprecated, unused
 
-    # Risk management (see trading/account.py, trading/kelly.py, trading/risk_manager.py).
-    kelly_fraction: float = 0.25  # quarter-Kelly — full Kelly is optimal in expectation but has extreme variance
+    # Risk management (see trading/account.py, trading/risk_manager.py).
     max_drawdown_pct: float = 0.20  # equity drop from peak that pauses new entries (position exits still allowed)
 
     def __post_init__(self):
@@ -132,18 +118,16 @@ class TradingConfig:
 
         # entry_k is a trust weight that must live in [0, 1] (see
         # brains/pricing_engine.market_anchored_shrink). A value outside that
-        # range is almost always a mistake - most dangerously a leftover
-        # WANG_LAMBDA value (e.g. -0.75) mis-mapped onto entry_k, which the
-        # blend would silently treat as k<=0, i.e. TOTAL deference to the
-        # market (the brain ignored) rather than the intended behavior. Clamp loudly instead of failing
+        # range is almost always a mistake, which the blend would silently
+        # treat as k<=0, i.e. TOTAL deference to the market (the brain
+        # ignored) rather than the intended behavior. Clamp loudly instead of failing
         # closed, so a bad env var never silently neuters the model.
         if not (0.0 <= self.entry_k <= 1.0):
             clamped = max(0.0, min(1.0, self.entry_k))
             logging.warning(
-                "entry_k=%.4f is outside [0.0, 1.0]; clamping to %.4f. If this "
-                "came from a leftover WANG_LAMBDA value, note the semantics "
-                "changed: ENTRY_K is a trust weight in [0,1] (1.0 = trust "
-                "the brain fully), not a probit lambda. See brains/pricing_engine.py.",
+                "entry_k=%.4f is outside [0.0, 1.0]; clamping to %.4f. ENTRY_K "
+                "is a trust weight in [0,1] (1.0 = trust the brain fully). "
+                "See brains/pricing_engine.py.",
                 self.entry_k, clamped,
             )
             self.entry_k = clamped
@@ -156,24 +140,6 @@ class TradingConfig:
     def is_live_run(self) -> bool:
         return self.trading_mode == "live_run"
 
-    def _warn_if_strategy_budgets_exceed_ceiling(self) -> None:
-        """Per-strategy budgets are independent allocations, not a hard sum
-        constraint — but if they add up to more than the global ceiling,
-        that's very likely a misconfiguration, so warn (don't crash)."""
-        if self.crypto_daily_limit_usd > self.daily_limit_usd:
-            logging.warning(
-                "Per-strategy daily limit (crypto=$%.2f) exceeds the global "
-                "DAILY_LIMIT_USD ceiling ($%.2f)",
-                self.crypto_daily_limit_usd, self.daily_limit_usd,
-            )
-
-        if self.crypto_max_daily_trades > self.max_daily_trades:
-            logging.warning(
-                "Per-strategy max daily trades (crypto=%d) exceeds the "
-                "global MAX_DAILY_TRADES ceiling (%d)",
-                self.crypto_max_daily_trades, self.max_daily_trades,
-            )
-
     @classmethod
     def from_env(cls) -> "TradingConfig":
         # Load local .env values when running outside Docker/AWS. This is a
@@ -181,45 +147,16 @@ class TradingConfig:
         # process-env config — not on import of this module.
         load_dotenv("config/.env")
 
-        # Deprecation guard: WANG_LAMBDA was the old entry-side env var. It is
-        # no longer read (replaced by ENTRY_K, with different semantics - see
-        # brains/pricing_engine.py). A deployment whose .env still sets it
-        # would otherwise get no signal that the line is dead. Warn loudly so
-        # the operator renames it; we deliberately do NOT translate the old
-        # value, because a probit lambda and a [0,1] shrink strength are not
-        # interchangeable.
-        if os.getenv("WANG_LAMBDA") is not None and os.getenv("ENTRY_K") is None:
-            logging.warning(
-                "WANG_LAMBDA is set in the environment but is no longer used; "
-                "it has been replaced by ENTRY_K (a trust dial in [0,1], 0 = "
-                "market only, 1 = brain only, not a probit lambda). Falling "
-                "back to ENTRY_K default (%.2f). Rename WANG_LAMBDA -> ENTRY_K "
-                "in your .env to silence this.",
-                DEFAULT_ENTRY_K,
-            )
-
-        # MODEL_WEIGHT is deprecated: entry_k subsumes it under the
-        # market-anchored design (see brains/pricing_engine.py). Warn if a
-        # deployment still sets it, since it now has no effect on pricing.
-        if os.getenv("MODEL_WEIGHT") is not None:
-            logging.warning(
-                "MODEL_WEIGHT is set in the environment but is no longer used; "
-                "the entry-side market blend is now subsumed by ENTRY_K (the "
-                "market-anchored trust dial). This setting has no effect on "
-                "pricing; remove it from your .env."
-            )
-
-        cfg = cls(
+        return cls(
             min_ev=float(os.getenv("MIN_EV", str(DEFAULT_MIN_EV))),
             min_tte_minutes=int(os.getenv("MIN_TTE_MINUTES", "60")),
             max_tte_days=int(os.getenv("MAX_TTE_DAYS", "180")),
             daily_limit_usd=float(os.getenv("DAILY_LIMIT_USD", "15.0")),
             max_bet_size_usd=float(os.getenv("MAX_BET_SIZE_USD", "3.0")),
-            bankroll_usd=float(os.getenv("BANKROLL_USD", "1000.0")),
             min_trading_balance=float(os.getenv("MIN_TRADING_BALANCE", "5.0")),
-            take_profit_pct=float(os.getenv("TAKE_PROFIT_PCT", "0.20")),
-            stop_loss_pct=float(os.getenv("STOP_LOSS_PCT", "-0.50")),
-            min_hold_ev=float(os.getenv("MIN_HOLD_EV", "-0.10")),
+            take_profit_pct=float(os.getenv("TAKE_PROFIT_PCT", "0.25")),
+            stop_loss_pct=float(os.getenv("STOP_LOSS_PCT", "-0.25")),
+            min_improvement=float(os.getenv("MIN_IMPROVEMENT", "0.10")),
             loop_delay_seconds=float(os.getenv("ENGINE_LOOP_DELAY", "2.0")),
             max_daily_trades=int(os.getenv("MAX_DAILY_TRADES", "10")),
             trading_mode=os.getenv("TRADING_MODE", "dry_run").strip().lower(),
@@ -228,18 +165,9 @@ class TradingConfig:
             proxy_address=_env_first("POLYMARKET_PROXY_ADDRESS", "POLY_ADDRESS"),
             signature_type=int(os.getenv("SIGNATURE_TYPE", "2")),
             fred_api_key=_env_first("FRED_API_KEY"),
-            pricing_mode=_env_first("PRICING_MODE", default="wang"),
-            wang_base_lambda=float(os.getenv("WANG_BASE_LAMBDA", "0.183")),
-            wang_min_edge=float(os.getenv("WANG_MIN_EDGE", "0.05")),
             entry_k=float(os.getenv("ENTRY_K", str(DEFAULT_ENTRY_K))),
-            model_weight=float(os.getenv("MODEL_WEIGHT", str(DEFAULT_MODEL_WEIGHT))),
-            kelly_fraction=float(os.getenv("KELLY_FRACTION", "0.25")),
             max_drawdown_pct=float(os.getenv("MAX_DRAWDOWN_PCT", "0.20")),
-            crypto_daily_limit_usd=float(os.getenv("CRYPTO_DAILY_LIMIT_USD", "50.0")),
-            crypto_max_daily_trades=int(os.getenv("CRYPTO_MAX_DAILY_TRADES", "50")),
         )
-        cfg._warn_if_strategy_budgets_exceed_ceiling()
-        return cfg
 
     @classmethod
     def from_file(cls, path: str) -> "TradingConfig":
@@ -268,6 +196,4 @@ class TradingConfig:
             for name in field_types
             if name in data and data[name] is not None
         }
-        cfg = cls(**kwargs)
-        cfg._warn_if_strategy_budgets_exceed_ceiling()
-        return cfg
+        return cls(**kwargs)

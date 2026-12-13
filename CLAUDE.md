@@ -2,7 +2,7 @@
 
 ## Project
 
-PolyBot is an autonomous quantitative trading bot for Polymarket crypto markets, built and operated solo. Pricing: Black-Scholes (first-passage for touch-resolving markets) calibrated by a market-anchored blend (`ENTRY_K`); the Wang Transform survives only on the exit side (`brains/pricing_engine.py`). Goal: validate in Dry run before risking real capital. Vocabulary: @GLOSSARY.md.
+PolyBot is an autonomous quantitative trading bot for Polymarket crypto markets, built and operated solo. Pricing: Black-Scholes (first-passage for touch-resolving markets) calibrated by a market-anchored blend (`ENTRY_K`, `market_anchored_shrink` in `brains/pricing_engine.py`). Goal: validate in Dry run before risking real capital. Vocabulary: @GLOSSARY.md.
 
 ## Current state (update often)
 
@@ -13,7 +13,7 @@ PolyBot is an autonomous quantitative trading bot for Polymarket crypto markets,
 
 ## Architecture map
 
-Flow: `CryptoHunter` (`hunters/`) -> Brain (`brains/`: `crypto.py` raw p, `base.py` entry calibration) -> `TradeExecutor` (`trading/executor.py`) -> `PortfolioManager` (`trading/risk_manager.py`: take-profit, stop-loss, Wang-edge decay).
+Flow: `CryptoHunter` (`hunters/`) -> Brain (`brains/`: `crypto.py` raw p, `base.py` entry calibration) -> `TradeExecutor` (`trading/executor.py`) -> `PortfolioManager` (`trading/risk_manager.py`: take-profit, stop-loss, opportunity swap).
 
 - `run_engine.py`: headless engine process. `ui/dashboard.py`: Streamlit process. They share state only through `trades.db` in WAL mode (`store/writer.py`, `store/reader.py`). No IPC. `config/Docker/entrypoint.sh` starts both; a crashed engine stays dead until the container restarts, by design.
 - `trading/decision_pipeline.py`: `SequentialTradingPipeline` (hunt, evaluate, risk-check, execute). It builds `Account` (cash, drawdown breaker, daily budget) and shares one `Gate` (`trading/gate.py`) with the portfolio manager.
@@ -30,7 +30,7 @@ Python 3.12 (CI and Docker); local venv is `.venv`. Install with `pip install -r
 - Engine: `python run_engine.py`
 - Dashboard: `streamlit run ui/dashboard.py`
 - Full suite: `pytest` (`pytest.ini` sets `testpaths = tests`, asyncio auto)
-- One test: `pytest tests/unit/test_kelly.py::test_name`
+- One test: `pytest tests/unit/test_account_budget.py::test_reserve_approves_the_stake`
 - Lint: `ruff check .` (`ruff.toml`; lint only, no formatter)
 - Layout: `tests/unit`, `tests/integration`, `tests/e2e`; harnesses in `tests/tick_harness.py` and `tests/venue_harness.py`.
 - Deploy (`.github/workflows/deploy.yml` on `main`): `test` (ruff, then pytest) runs on every push and PR. A push to `main` that touches runtime files (not only `docs/`, `scripts/`, `tests/`, `*.md`) runs `build` (OIDC role, ECR image tagged with the commit SHA), `deploy-staging`, `verify-staging` (meta-harness), `approve-production` (the `production` environment: my approval plus a 24-hour wait), `deploy-production`, then the Production `meta-harness`. `notify-failure` emails on any failed job.

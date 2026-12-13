@@ -15,7 +15,7 @@ from core.fees import FeeSchedule
 from core.trading_config import TradingConfig
 from tests.venue_harness import make_paper_venue
 from trading.paper_venue import PaperVenue
-from trading.venue import LimitOrder, MarketRef
+from trading.venue import MarketRef
 
 BTC = MarketRef(yes_token_id="btc-yes", no_token_id="btc-no", condition_id="0xbtc", slug="btc-100k")
 NO_IDS = MarketRef(yes_token_id="tok-missing", no_token_id="tok-missing-no")
@@ -59,8 +59,7 @@ class TestConfiguration:
 class TestMarketIdentification:
     def test_buy_without_slug_or_condition_id_is_refused(self, tmp_path):
         venue, _ = make_paper_venue(tmp_path, 1000.0)
-        assert venue.buy(NO_IDS, "YES", 10.0) is False
-        assert venue.place_limit_buy(NO_IDS, "YES", 10.0, limit_price=0.4) is None
+        assert venue.buy(NO_IDS, "YES", 10.0, price=0.4) == 0.0
         assert venue.cash() == pytest.approx(1000.0)
 
     def test_missing_ids_warning_is_rate_limited_per_token(self, tmp_path, caplog):
@@ -80,7 +79,7 @@ class TestMarketIdentification:
         stub.list_market(BTC, yes_price=0.40)
         by_condition = MarketRef(yes_token_id="btc-yes", no_token_id="btc-no", condition_id="0xbtc")
 
-        assert venue.buy(by_condition, "NO", 30.0) is True
+        assert venue.buy(by_condition, "NO", 30.0) == pytest.approx(50.0)
         assert venue.sell("btc-no", 50.0).shares == pytest.approx(50.0)
 
 
@@ -95,11 +94,10 @@ class TestRestartPersistence:
         assert [p.token_id for p in restarted.open_positions()] == ["btc-no"]
         assert restarted.sell("btc-no", 50.0).shares == pytest.approx(50.0)
 
-    def test_limit_order_position_resolves_after_restart(self, tmp_path):
+    def test_position_bought_at_a_limit_resolves_after_restart(self, tmp_path):
         venue, stub = make_paper_venue(tmp_path, 1000.0)
         stub.list_market(BTC, yes_price=0.40)
-        order = venue.place_limit_buy(BTC, "YES", 20.0, limit_price=0.40)
-        venue.poll_limit_orders([order])
+        venue.buy(BTC, "YES", 20.0, price=0.40)
         stub.close_market(BTC, "YES")
 
         restarted = _restart(tmp_path, stub)
@@ -154,32 +152,3 @@ def test_a_sale_after_a_restart_still_pays_the_markets_fee(tmp_path):
 
     assert restarted.sell("btc-yes", 100.0).shares == pytest.approx(100.0)
     assert restarted.cash() == pytest.approx(1000.0 - 2 * 1.25)
-
-
-class TestFollowedLimitOrders:
-    """An order left unsettled is followed by its id alone, as the Ledger
-    keeps it (#47)."""
-
-    def test_an_order_the_engine_rejected_has_nothing_left_to_cancel(self, tmp_path):
-        from pm_trader.orders import reject_order
-
-        venue, stub = make_paper_venue(tmp_path, 1000.0)
-        stub.list_market(BTC, yes_price=0.40)
-        order = venue.place_limit_buy(BTC, "YES", 20.0, limit_price=0.25)
-        reject_order(venue.engine.db.conn, order.id)
-
-        assert venue.cancel_limit_order(order) is True
-
-    def test_its_fill_is_read_from_the_order_id(self, tmp_path):
-        venue, stub = make_paper_venue(tmp_path, 1000.0)
-        stub.list_market(BTC, yes_price=0.40)
-        order = venue.place_limit_buy(BTC, "YES", 20.0, limit_price=0.40)
-        followed = LimitOrder(id=str(order.id), token_id=order.token_id)
-
-        assert venue.poll_limit_orders([followed]) == {followed.id: pytest.approx(50.0)}
-
-    def test_a_fill_that_cannot_be_read_is_left_out(self, tmp_path):
-        venue, stub = make_paper_venue(tmp_path, 1000.0)
-        stub.list_market(BTC, yes_price=0.40)
-
-        assert venue.poll_limit_orders([LimitOrder(id="999", token_id="btc-yes")]) == {}

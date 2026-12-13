@@ -14,7 +14,7 @@ from trading.ledger import Ledger
 from trading.risk_manager import PortfolioManager
 
 
-def _make_pm(take_profit=0.20, stop_loss=-0.50, min_hold_ev=-0.10, ledger=None):
+def _make_pm(take_profit=0.20, stop_loss=-0.50, ledger=None):
     bridge = DataBridge()
     bridge.current_balance = 50.0
     bridge.current_portfolio = []
@@ -23,13 +23,13 @@ def _make_pm(take_profit=0.20, stop_loss=-0.50, min_hold_ev=-0.10, ledger=None):
     config = TradingConfig(
         take_profit_pct=take_profit,
         stop_loss_pct=stop_loss,
-        min_hold_ev=min_hold_ev,
         trading_mode="dry_run",
     )
     ctx = WalletContext(wallet_id="test_wallet", config=config, bridge=bridge, db_path="test_wallet_trades.db")
     executor = MagicMock()
     executor.venue.name = "paper"
     executor.get_open_positions.return_value = []
+    executor.venue.best_bid.return_value = None  # no bid: no exit check
     pm = PortfolioManager(bridge=ctx.bridge, executor=executor, config=ctx.config,
                           db_path=ctx.db_path, ledger=ledger)
     return pm, bridge, executor
@@ -42,12 +42,17 @@ def ledger(tmp_path):
 
 def _enter(ledger, token_id, side="YES", strategy="crypto", **details):
     """Record an entry fill for token_id in the Ledger with the given
-    entry details (pre_prob, post_prob, wang_edge, asset_type, ...)."""
+    entry details (pre_prob, post_prob, edge, asset_type, ...)."""
     ledger.record_entry(token_id=token_id, condition_id=f"cond-{token_id}", side=side,
                         shares=10.0, price=0.40, venue="paper", strategy=strategy, **details)
 
 
-def _pos(pnl_ratio=0.0, live_ev=0.0, token_id="tok1", price=0.50, shares=10.0, value=5.0, side="YES"):
+def _bid(executor, bid):
+    """Every held token's best bid (exits are judged on it; entry is 0.40)."""
+    executor.venue.best_bid.return_value = bid
+
+
+def _pos(pnl_ratio=0.0, token_id="tok1", price=0.50, shares=10.0, value=5.0, side="YES"):
     return Position(
         market_id="mkt1",
         token_id=token_id,
@@ -57,7 +62,6 @@ def _pos(pnl_ratio=0.0, live_ev=0.0, token_id="tok1", price=0.50, shares=10.0, v
         value=value,
         pnl_ratio=pnl_ratio,
         side=side,
-        live_ev=live_ev,
     )
 
 
@@ -68,6 +72,7 @@ def test_take_profit_triggered():
     pos = _pos(pnl_ratio=0.25, token_id="take_tok")
     executor.get_open_positions.side_effect = [[pos], []]
     executor.sell_position.return_value = SOLD_ALL
+    _bid(executor, 0.50)  # +25% on 0.40
 
     log_levels = []
     pm.manage_portfolio(lambda level, *a, **kw: log_levels.append(level))
@@ -80,9 +85,10 @@ def test_take_profit_logs_initial_price_for_per_share_pnl():
     """The dashboard's Avg $/share (Closed) stat needs both entry
     (initial_price) and exit (price) in the logged payload."""
     pm, bridge, executor = _make_pm()
-    pos = _pos(pnl_ratio=0.25, token_id="take_tok", price=0.50)  # initial_price=0.40 (fixture default)
+    pos = _pos(pnl_ratio=0.25, token_id="take_tok", price=0.55)  # initial_price=0.40 (fixture default)
     executor.get_open_positions.side_effect = [[pos], []]
     executor.sell_position.return_value = SOLD_ALL
+    _bid(executor, 0.50)
 
     payloads = []
     pm.manage_portfolio(lambda level, asset_type, token_id, payload: payloads.append((level, payload)))
@@ -97,6 +103,7 @@ def test_stop_loss_triggered():
     pos = _pos(pnl_ratio=-0.60, token_id="stop_tok")
     executor.get_open_positions.side_effect = [[pos], []]
     executor.sell_position.return_value = SOLD_ALL
+    _bid(executor, 0.16)
 
     log_levels = []
     pm.manage_portfolio(lambda level, *a, **kw: log_levels.append(level))
@@ -209,8 +216,10 @@ def test_successful_live_exit_never_logs_expired():
 # ── Post-exit cooldown (prevents same-market buy/exit/re-buy churn) ──────────
 
 @freeze_time("2026-06-02T00:00:00+00:00")
-@pytest.mark.parametrize("level", ["EV-CONVERGENCE", "WANG-EDGE-DECAY", "STOP-LOSS"])
-def test_loss_type_exit_sets_cooldown(level):
+@pytest.mark.parametrize("level", ["TAKE-PROFIT", "STOP-LOSS"])
+def test_every_exit_sets_cooldown(level):
+    """Take-profit included: selling at the bid and buying back at the ask
+    with no new information only pays the spread."""
     pm, bridge, executor = _make_pm()
     pos = _pos(pnl_ratio=-0.30, token_id="churny_tok")
     executor.sell_position.return_value = SOLD_ALL
@@ -221,19 +230,6 @@ def test_loss_type_exit_sets_cooldown(level):
     cooldown_until = pm.gate.exit_cooldown_until("churny_tok")
     # frozen "now" (2026-06-02T00:00:00Z) plus the default 24h cooldown window
     assert cooldown_until == datetime(2026, 6, 3, 0, 0, tzinfo=timezone.utc)
-
-
-@freeze_time("2026-06-02T00:00:00+00:00")
-def test_take_profit_exit_does_not_set_cooldown():
-    """A profitable exit means the model was right about the market --
-    re-entering it afterward is a legitimate trade, not churn."""
-    pm, bridge, executor = _make_pm()
-    pos = _pos(pnl_ratio=0.25, token_id="tp_tok")
-    executor.sell_position.return_value = SOLD_ALL
-
-    pm._exit_position(pos, "TAKE-PROFIT", 0.20, {}, lambda *a, **kw: None)
-
-    assert pm.gate.exit_cooldown_until("tp_tok") is None
 
 
 @freeze_time("2026-06-02T00:00:00+00:00")
@@ -255,7 +251,7 @@ def test_exit_cooldown_expires_and_is_pruned():
     executor.sell_position.return_value = SOLD_ALL
 
     with freeze_time("2026-06-02T00:00:00+00:00"):
-        pm._exit_position(pos, "EV-CONVERGENCE", -0.10, {}, lambda *a, **kw: None)
+        pm._exit_position(pos, "STOP-LOSS", -0.25, {}, lambda *a, **kw: None)
         assert pm.gate.exit_cooldown_until("churny_tok") is not None
 
     # Just under the 24h window: still blocked.
@@ -267,60 +263,15 @@ def test_exit_cooldown_expires_and_is_pruned():
         assert pm.gate.exit_cooldown_until("churny_tok") is None
 
 
-def test_ev_convergence_triggered():
-    pm, bridge, executor = _make_pm()
-    # pnl within bounds but live_ev below min_hold_ev
-    pos = _pos(pnl_ratio=0.05, live_ev=-0.15, token_id="ev_tok")
-    executor.get_open_positions.side_effect = [[pos], []]
-    executor.sell_position.return_value = SOLD_ALL
-
-    log_levels = []
-    pm.manage_portfolio(lambda level, *a, **kw: log_levels.append(level))
-
-    executor.sell_position.assert_called_once()
-    assert "EV-CONVERGENCE" in log_levels
-
-
 def test_no_exit_within_bounds():
     pm, bridge, executor = _make_pm()
-    pos = _pos(pnl_ratio=0.10, live_ev=0.0, token_id="fine_tok")
+    pos = _pos(pnl_ratio=0.10, token_id="fine_tok")
     executor.get_open_positions.return_value = [pos]
+    _bid(executor, 0.44)  # +10%
 
     pm.manage_portfolio(lambda *a, **kw: None)
 
     executor.sell_position.assert_not_called()
-
-
-# ── manage_portfolio: Wang edge decay exit ────────────────────────────────────
-
-def test_wang_edge_decay_triggers_exit(ledger):
-    pm, bridge, executor = _make_pm(ledger=ledger)
-    # pre_prob=0.55 -> Wang fair_value (base_lambda=0.183) ≈ 0.6212;
-    # pricing the position exactly at that fair value collapses the edge to 0.
-    pos = _pos(pnl_ratio=0.05, live_ev=0.0, token_id="decayed_tok", price=0.6212104251426875)
-    _enter(ledger, "decayed_tok", pre_prob=0.55)
-    executor.get_open_positions.side_effect = [[pos], []]
-    executor.sell_position.return_value = SOLD_ALL
-
-    log_levels = []
-    pm.manage_portfolio(lambda level, *a, **kw: log_levels.append(level))
-
-    executor.sell_position.assert_called_once()
-    assert "WANG-EDGE-DECAY" in log_levels
-
-
-def test_healthy_wang_edge_does_not_trigger_exit(ledger):
-    pm, bridge, executor = _make_pm(ledger=ledger)
-    # Same pre_prob, but priced well below fair value -> healthy edge.
-    pos = _pos(pnl_ratio=0.05, live_ev=0.0, token_id="healthy_tok", price=0.35)
-    _enter(ledger, "healthy_tok", pre_prob=0.55)
-    executor.get_open_positions.return_value = [pos]
-
-    log_levels = []
-    pm.manage_portfolio(lambda level, *a, **kw: log_levels.append(level))
-
-    executor.sell_position.assert_not_called()
-    assert "WANG-EDGE-DECAY" not in log_levels
 
 
 # ── manage_portfolio: retired arbitrage positions ─────────────────────────────
@@ -338,6 +289,7 @@ def test_legacy_arbitrage_position_is_skipped_entirely(ledger):
     _enter(ledger, "crypto_tok", asset_type="Crypto::BTCUSDT")
     executor.get_open_positions.side_effect = [[arb_pos, crypto_pos], []]
     executor.sell_position.return_value = SOLD_ALL
+    _bid(executor, 0.50)
 
     log_calls = []
     pm.manage_portfolio(lambda level, asset_type, token_id, payload: log_calls.append((level, token_id)))
@@ -351,61 +303,6 @@ def test_legacy_arbitrage_position_is_skipped_entirely(ledger):
     assert any(token_id == "crypto_tok" for _level, token_id in log_calls)
     assert "arb_tok" not in bridge.position_analytics
     assert "crypto_tok" in bridge.position_analytics
-
-
-def test_wang_edge_decay_skipped_without_raw_probability():
-    # No Ledger holding -> nothing to re-evaluate;
-    # falls through to the existing P&L-based checks untouched.
-    pm, bridge, executor = _make_pm()
-    pos = _pos(pnl_ratio=0.10, live_ev=0.0, token_id="unknown_tok")
-    executor.get_open_positions.return_value = [pos]
-
-    log_levels = []
-    pm.manage_portfolio(lambda level, *a, **kw: log_levels.append(level))
-
-    executor.sell_position.assert_not_called()
-    assert "WANG-EDGE-DECAY" not in log_levels
-
-
-def test_take_profit_still_wins_over_decayed_edge(ledger):
-    # Hard limits are checked first: a position hitting take-profit exits as
-    # TAKE-PROFIT even though its Wang edge has also collapsed to zero.
-    pm, bridge, executor = _make_pm(take_profit=0.20, ledger=ledger)
-    pos = _pos(pnl_ratio=0.25, live_ev=0.0, token_id="tp_tok", price=0.6212104251426875)
-    _enter(ledger, "tp_tok", pre_prob=0.55)
-    executor.get_open_positions.side_effect = [[pos], []]
-    executor.sell_position.return_value = SOLD_ALL
-
-    log_levels = []
-    pm.manage_portfolio(lambda level, *a, **kw: log_levels.append(level))
-
-    executor.sell_position.assert_called_once()
-    assert "TAKE-PROFIT" in log_levels
-    assert "WANG-EDGE-DECAY" not in log_levels
-
-
-def test_wang_edge_decay_translates_no_side_probability(ledger):
-    # pre_prob is always recorded in YES-space; for a NO position the
-    # "probability my side wins" is 1 - pre_prob. p=0.30 (YES) ->
-    # 0.70 (NO) -> Wang fair_value ≈ 0.7603 for that translated probability;
-    # pricing the NO leg exactly there collapses its edge to 0.
-    pm, bridge, executor = _make_pm(ledger=ledger)
-    pos = _pos(pnl_ratio=0.05, live_ev=0.0, token_id="no_tok",
-               price=0.7603411908017963, side="NO")
-    _enter(ledger, "no_tok", side="NO", pre_prob=0.30)
-    executor.get_open_positions.side_effect = [[pos], []]
-    executor.sell_position.return_value = SOLD_ALL
-
-    log_levels = []
-    pm.manage_portfolio(lambda level, *a, **kw: log_levels.append(level))
-
-    executor.sell_position.assert_called_once()
-    assert "WANG-EDGE-DECAY" in log_levels
-
-
-def test_wang_decay_threshold_is_half_wang_min_edge():
-    pm, _, _ = _make_pm()
-    assert pm.wang_decay_threshold == pytest.approx(pm.wang_min_edge / 2.0)
 
 
 # ── Correlation exposure (trading/correlation.py wiring) ─────────────────────
@@ -445,126 +342,72 @@ def test_correlation_exposure_zero_with_no_open_positions():
     assert pm.correlation_exposure_for("Crypto::BTCUSDT") == 0.0
 
 
-# ── Position analytics snapshot (dashboard edge-decay tracking) ──────────────
+# ── Position analytics snapshot (dashboard correlation matrix) ──────────────
 
-def test_manage_portfolio_stashes_position_analytics(ledger):
+def test_manage_portfolio_stashes_each_positions_asset_type(ledger):
     pm, bridge, executor = _make_pm(ledger=ledger)
     pos = _pos(pnl_ratio=0.05, token_id="analytics_tok", price=0.40)
-    _enter(ledger, "analytics_tok", pre_prob=0.50, wang_edge=0.10, asset_type="Crypto::BTCUSDT")
+    _enter(ledger, "analytics_tok", pre_prob=0.50, edge=0.10, asset_type="Crypto::BTCUSDT")
     executor.get_open_positions.return_value = [pos]
 
     pm.manage_portfolio(lambda *a, **kw: None)
 
-    snapshot = bridge.position_analytics["analytics_tok"]
-    assert snapshot["asset_type"] == "Crypto::BTCUSDT"
-    assert snapshot["pre_prob"] == pytest.approx(0.50)
-    assert snapshot["entry_wang_edge"] == pytest.approx(0.10)
-    assert snapshot["current_wang_edge"] is not None
-    assert snapshot["edge_delta"] == pytest.approx(snapshot["current_wang_edge"] - 0.10)
+    assert bridge.position_analytics["analytics_tok"] == {"asset_type": "Crypto::BTCUSDT"}
 
 
-def test_position_analytics_none_without_raw_probability():
-    pm, bridge, executor = _make_pm()
-    pos = _pos(pnl_ratio=0.05, token_id="unknown_tok", price=0.40)
-    executor.get_open_positions.return_value = [pos]
+# ── free_up_capital (Opportunity swap) ────────────────────────────────────────
 
-    pm.manage_portfolio(lambda *a, **kw: None)
-
-    snapshot = bridge.position_analytics["unknown_tok"]
-    assert snapshot["current_wang_edge"] is None
-    assert snapshot["edge_delta"] is None
-
-
-# ── optimize_for_candidate ────────────────────────────────────────────────────
-
-def test_cull_weak_position(ledger):
+def test_free_up_capital_sells_the_weakest_hold_ev_first(ledger):
     pm, bridge, executor = _make_pm(ledger=ledger)
-    # Position: post_prob=0.10, current_price=0.50 → live_ev=-0.80
-    # Candidate: ev=0.55; 0.55 >= -0.80 + 0.10 → cull ✓
-    pos = _pos(pnl_ratio=0.0, token_id="weak_tok", price=0.50, shares=10.0, value=5.0)
-    _enter(ledger, "weak_tok", post_prob=0.10)
-    executor.get_open_positions.return_value = [pos]
+    executor.get_balance.return_value = 0.0
+    # Same bid (0.50), so the lower fair value is the weaker hold EV.
+    _enter(ledger, "strong", post_prob=0.60)
+    _enter(ledger, "weak", post_prob=0.45)
+    executor.get_open_positions.return_value = [_pos(token_id="strong"), _pos(token_id="weak")]
     executor.sell_position.return_value = SOLD_ALL
+    _bid(executor, 0.50)
 
-    freed = pm.optimize_for_candidate(
-        new_candidate_ev=0.55, min_improvement=0.10, log_func=lambda *a, **kw: None
-    )
+    swapped = []
+    pm.free_up_capital(4.0, 1.0, lambda level, asset, token, *a, **kw:
+                       swapped.append(token) if level == "OPPORTUNITY-SWAP" else None)
 
-    assert freed > 0
-    executor.sell_position.assert_called_once()
-
-
-def test_no_cull_competitive_position(ledger):
-    pm, bridge, executor = _make_pm(ledger=ledger)
-    # Position: post_prob=0.80, current_price=0.50 → live_ev=0.60
-    # Candidate: ev=0.55; 0.55 < 0.60 + 0.10=0.70 → don't cull ✓
-    pos = _pos(pnl_ratio=0.0, token_id="comp_tok", price=0.50, shares=10.0, value=5.0)
-    _enter(ledger, "comp_tok", post_prob=0.80)
-    executor.get_open_positions.return_value = [pos]
-
-    freed = pm.optimize_for_candidate(
-        new_candidate_ev=0.55, min_improvement=0.10, log_func=lambda *a, **kw: None
-    )
-
-    assert freed == 0.0
-    executor.sell_position.assert_not_called()
-
-
-# ── free_up_capital ───────────────────────────────────────────────────────────
-
-def test_free_up_capital_sells_weakest_first():
-    pm, bridge, executor = _make_pm()
-    bridge.current_balance = 0.0  # force liquidation
-    pos_strong = _pos(pnl_ratio=-0.10, token_id="strong", price=0.50, shares=10.0, value=5.0)
-    pos_weak = _pos(pnl_ratio=-0.30, token_id="weak", price=0.50, shares=10.0, value=5.0)
-    executor.get_open_positions.return_value = [pos_strong, pos_weak]
-    executor.sell_position.return_value = SOLD_ALL
-
-    sold_tokens = []
-    pm.free_up_capital(
-        required_amount=4.0,
-        log_func=lambda level, asset, token, *a, **kw: sold_tokens.append(token),
-    )
-
-    # Weakest position (pnl_ratio=-0.30) is sold first
-    assert sold_tokens[0] == "weak"
+    assert swapped[0] == "weak"
 
 
 # ── Every exit path goes through the Gate ────────────────────────────────────
 
-def test_dead_position_retry_cap_spans_cull_swap_and_rule_exits(ledger):
-    """Regression (98748ae), extended to the cull and swap paths: a position
-    that can never sell is tried at most MAX_EXIT_ATTEMPTS times in total,
-    whichever exit path makes the attempt. Cull and swap used to bypass the
-    cap and retry it forever."""
+def test_dead_position_retry_cap_spans_swap_and_rule_exits(ledger):
+    """Regression (98748ae), extended to the swap path: a position that can
+    never sell is tried at most MAX_EXIT_ATTEMPTS times in total, whichever
+    exit path makes the attempt. The swap used to bypass the cap and retry
+    it forever."""
     pm, bridge, executor = _make_pm(ledger=ledger)
     _enter(ledger, "dead_tok", post_prob=0.50)
     executor.get_open_positions.return_value = [_pos(pnl_ratio=-1.0, token_id="dead_tok")]
+    executor.get_balance.return_value = 0.0
     executor.sell_position.return_value = False
+    _bid(executor, 0.20)  # -50% on 0.40: stop-loss; hold EV 1.56, swapped for EV 5.0
     def noop(*a, **kw):
         return None
 
     for _ in range(3):
-        pm.optimize_for_candidate(new_candidate_ev=1.0, log_func=noop)  # portfolio cull
-        pm.free_up_capital(1_000.0, noop)                                # opportunity swap
-        pm.manage_portfolio(noop)                                        # stop-loss
+        pm.free_up_capital(1_000.0, 5.0, noop)  # opportunity swap
+        pm.manage_portfolio(noop)                # stop-loss
 
-    assert executor.sell_position.call_count == 5
+    assert executor.sell_position.call_count == MAX_EXIT_ATTEMPTS
     assert pm.gate.can_exit(_pos(token_id="dead_tok")).reason == "exit_attempts_exhausted"
 
 
 @freeze_time("2026-06-02T00:00:00+00:00")
-@pytest.mark.parametrize("path", ["cull", "swap"])
-def test_cull_and_swap_sales_start_the_post_exit_cooldown(ledger, path):
+def test_a_swap_sale_starts_the_post_exit_cooldown(ledger):
     pm, bridge, executor = _make_pm(ledger=ledger)
     _enter(ledger, "weak_tok", post_prob=0.50)
     executor.get_open_positions.return_value = [_pos(pnl_ratio=-0.10, token_id="weak_tok")]
+    executor.get_balance.return_value = 0.0
     executor.sell_position.return_value = SOLD_ALL
+    _bid(executor, 0.50)
 
-    if path == "cull":
-        pm.optimize_for_candidate(new_candidate_ev=1.0, log_func=lambda *a: None)
-    else:
-        pm.free_up_capital(1_000.0, lambda *a: None)
+    pm.free_up_capital(1_000.0, 1.0, lambda *a: None)
 
     assert pm.gate.exit_cooldown_until("weak_tok") == datetime(2026, 6, 3, tzinfo=timezone.utc)
 
@@ -579,7 +422,7 @@ def _live_dead_position(ledger):
     executor.sell_position.return_value = False
     executor.get_balance.return_value = 0.0
     ledger.record_entry(token_id="dead_tok", condition_id="c", side="YES", shares=10.0, price=0.40,
-                        venue="live", strategy="crypto")
+                        venue="live", strategy="crypto", post_prob=0.50)
     pos = _pos(pnl_ratio=-1.0, token_id="dead_tok")
     return pm, executor, pos
 
@@ -588,30 +431,18 @@ def _expired(rows):
     return [payload for level, payload in rows if level == "EXPIRED"]
 
 
-def test_cull_that_gives_up_in_live_run_records_the_expiry(ledger):
+def test_free_up_capital_that_gives_up_in_live_run_records_the_expiry(ledger):
     pm, executor, pos = _live_dead_position(ledger)
+    executor.get_open_positions.return_value = [pos]
+    _bid(executor, 0.40)  # hold EV ~ 0.26 (fair 0.50), swapped for EV 1.0
     rows = []
     def log_func(level, asset_type, token_id, payload):
         return rows.append((level, payload))
 
     for _ in range(MAX_EXIT_ATTEMPTS):
-        pm._liquidate_position_value(pos, log_func)
+        pm.free_up_capital(100.0, 1.0, log_func)
 
     [expired] = _expired(rows)
     assert expired["sold"] is False
     assert ledger.holding("dead_tok") is None
     assert [t["kind"] for t in ledger.transactions()] == ["EXPIRED", "BUY"]
-
-
-def test_free_up_capital_that_gives_up_in_live_run_records_the_expiry(ledger):
-    pm, executor, pos = _live_dead_position(ledger)
-    executor.get_open_positions.return_value = [pos]
-    rows = []
-    def log_func(level, asset_type, token_id, payload):
-        return rows.append((level, payload))
-
-    for _ in range(MAX_EXIT_ATTEMPTS):
-        pm.free_up_capital(100.0, log_func)
-
-    assert len(_expired(rows)) == 1
-    assert ledger.holding("dead_tok") is None

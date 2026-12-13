@@ -64,7 +64,7 @@ class HybridCryptoBrain(BaseBrain):
     C(K)/S0) is not the same quantity as P(S_T > K) - it's systematically
     and substantially different from the Black-Scholes CDF probability on
     real inputs (e.g. 0.117 vs 0.374 on the same BTC market), which means
-    Wang Transform + market-blending downstream were being calibrated
+    the market blending downstream was being calibrated
     against a wrong input. Black-Scholes is used for every TTE now; nothing
     in this codebase's usage (binary yes/no strikes, not path-dependent
     payoffs) actually needs vol-of-vol/mean-reversion modeling badly enough

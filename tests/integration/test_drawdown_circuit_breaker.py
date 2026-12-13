@@ -34,7 +34,7 @@ def _make_pipeline(tmp_path, max_drawdown_pct=0.20):
     venue.buy(BTC, "YES", 50.0)
 
     config = TradingConfig(
-        trading_mode="dry_run", min_ev=0.30, bankroll_usd=1000.0,
+        trading_mode="dry_run", min_ev=0.30,
         daily_limit_usd=15.0, max_bet_size_usd=3.0,
         max_daily_trades=10, min_trading_balance=1.0,
         max_drawdown_pct=max_drawdown_pct,
@@ -52,7 +52,7 @@ def _make_pipeline(tmp_path, max_drawdown_pct=0.20):
     )
     pipeline = SequentialTradingPipeline(ctx=ctx, log_func=lambda *a, **kw: None, delay=0.01)
 
-    pipeline._stage_hunt = AsyncMock(return_value=None)
+    pipeline._stage_hunt = AsyncMock(return_value=[])
     pipeline.portfolio_manager.manage_portfolio = MagicMock()
     return pipeline, venue, ctx
 

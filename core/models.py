@@ -23,29 +23,41 @@ class MarketData:
     description: str = ""                # Gamma API's resolution-criteria text (see
                                           # brains/crypto.py's touch-vs-expiry classifier)
     fee_schedule: Optional[FeeSchedule] = None  # None: unknown (see core/fees.py)
+    best_bid: Optional[float] = None     # YES book's best bid (Gamma bestBid)
+    best_ask: Optional[float] = None     # YES book's best ask (Gamma bestAsk)
+
+    def executable_price(self, side: str) -> float:
+        """What one share of *side* costs right now: the best ask for YES,
+        one minus the best bid for NO. Hunters only pass on markets that
+        have both quotes."""
+        if self.best_bid is None or self.best_ask is None:
+            raise ValueError(f"{self.market_id}: no executable price without best bid and ask")
+        if str(side).upper() == "NO":
+            return 1.0 - float(self.best_bid)
+        return float(self.best_ask)
+
+    def implied_prob(self) -> float:
+        """The market's YES probability: the midpoint of its best bid and ask."""
+        self.executable_price("YES")  # both quotes are there
+        return (float(self.best_bid) + float(self.best_ask)) / 2.0
 
 
 @dataclass
 class TradeSignal:
-    post_prob: float        # final risk-adjusted P(YES): raw -> Wang -> market-blend
+    post_prob: float        # final P(YES): the brain's raw probability anchored to the market (entry_k)
     expected_value: float   # EV of the chosen side, computed off post_prob
-    kelly_size: float       # raw Kelly fraction (edge/odds) for the chosen side, unclamped
-    is_tradable: bool       # meets EV threshold and positive kelly
+    is_tradable: bool       # meets the EV threshold
     entry_cost: float       # entry_price plus the taker fee per share
 
     # Pricing diagnostics (see BaseBrain.evaluate() in brains/base.py) -
     # populated even when is_tradable is False, so callers can log why.
     pre_prob: float = 0.0            # the brain's unadjusted model output
-    wang_fair_value: float = 0.0     # entry-side value; no separate pre-blend value (equals post_prob)
-    wang_lambda: float = 0.0         # field name kept for storage/dashboard continuity;
-    # holds entry_k (logit-shrink strength, [0,1]) as of the entry-side
-    # redesign, not a probit Wang lambda. See brains/pricing_engine.py.
-    wang_edge: float = 0.0           # post_prob - market_price (post blend)
-    confidence: float = 1.0          # [0, 1] scale applied to Kelly sizing downstream
+    entry_k: float = 0.0             # the market-anchor trust dial applied, [0, 1]
+    edge: float = 0.0                # the chosen side's fair value minus its Executable price
     side: str = "YES"                # YES or NO - whichever side has the larger EV
     ev_yes: float = 0.0
     ev_no: float = 0.0
-    entry_price: float = 0.0         # price of the chosen side (price_yes or 1 - price_yes)
+    entry_price: float = 0.0         # Executable price of the chosen side (YES ask, 1 - YES bid)
 
 
 @dataclass
@@ -58,4 +70,3 @@ class Position:
     value: float
     pnl_ratio: float          # fraction: 0.25 = +25%, -0.50 = -50%
     side: str = "UNKNOWN"
-    live_ev: float = 0.0

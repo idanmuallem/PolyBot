@@ -3,7 +3,7 @@ balance fetching.
 
 Split out of hunters/scanner.py (formerly polymarket.py) (see git history) because that module also pulls
 in PolymarketScannerHunter's dependencies — hunters.crypto (ccxt, ~41MB RSS)
-and brains.base -> brains.pricing_engine (scipy, ~58.6MB RSS) — at module
+and brains.base -> brains.crypto (scipy, ~58.6MB RSS) — at module
 scope. PolymarketClient itself has no dependency on either; it only needs
 curl_cffi and py_clob_client. Any caller that just wants the HTTP/balance
 client (e.g. ui/dashboard.py's live-balance fetch) should import it from

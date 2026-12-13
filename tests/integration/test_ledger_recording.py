@@ -34,10 +34,10 @@ def _make_pipeline(db_path, balance=100.0, venue=None):
     bridge = DataBridge()
     bridge.current_balance = balance
     config = TradingConfig(
-        trading_mode="dry_run", min_ev=0.30, bankroll_usd=1000.0,
+        trading_mode="dry_run", min_ev=0.30,
         daily_limit_usd=15.0, max_bet_size_usd=3.0,
         max_daily_trades=10, min_trading_balance=1.0,
-        pricing_mode="legacy",
+        entry_k=1.0,
     )
     ctx = WalletContext(wallet_id="test_wallet", config=config, bridge=bridge, db_path=db_path)
     ctx.ledger = Ledger(db_path)
@@ -62,7 +62,7 @@ def _market(price):
     return MarketData(
         market_id="tok1", asset_type="Crypto::BTCUSDT", strike_price=95_000.0,
         question="Will BTC exceed $95,000?", market_name="Bitcoin — BTC price market",
-        initial_price=price, volume=500_000.0, expiry_date=expiry,
+        initial_price=price, best_bid=price, best_ask=price, volume=500_000.0, expiry_date=expiry,
         no_market_id="tok1_no", condition_id="cond1", slug="btc-95k",
     )
 
@@ -127,7 +127,9 @@ def test_live_entry_is_tagged_with_the_live_venue(tmp_path):
     from trading.clob_venue import ClobVenue
 
     db = str(tmp_path / "trades.db")
-    pipeline, ctx = _make_pipeline(db, venue=ClobVenue(client=StubClobClient(balance="100"), proxy_address="", http_get=None))
+    client = StubClobClient(balance="100")
+    client.get_order = lambda order_id: {"size_matched": str(client.orders[-1][3])}  # fills in full
+    pipeline, ctx = _make_pipeline(db, venue=ClobVenue(client=client, proxy_address="", http_get=None))
 
     _enter(pipeline, price=0.40, prob=0.70)
 
@@ -167,6 +169,9 @@ def _portfolio(tmp_path, positions, dry_run=True):
     executor.venue.settles_resolutions = executor.venue.snapshots_equity = dry_run
     executor.get_open_positions.return_value = positions
     executor.get_balance.return_value = 100.0
+    # Each held token's best bid is its mark (exits are judged on the bid).
+    marks = {p.token_id: p.current_price for p in positions}
+    executor.venue.best_bid.side_effect = marks.get
     bridge = DataBridge()
     bridge.current_balance = 100.0
     pm = PortfolioManager(bridge=bridge, executor=executor, config=config, db_path=db, ledger=ledger)
@@ -201,30 +206,17 @@ def test_failed_sale_is_not_recorded(tmp_path):
     assert len(ledger.transactions()) == 1
 
 
-def test_free_up_capital_sale_is_recorded(tmp_path):
-    pm, executor, ledger, db = _portfolio(tmp_path, [_held(current=0.50)])
-    ledger.record_entry(token_id="tok1", condition_id="cond1", side="YES", shares=10.0,
-                        price=0.40, venue="paper", strategy="crypto")
-    executor.sell_position.return_value = SOLD_ALL
-
-    pm.free_up_capital(1_000.0, lambda *a: None)
-
-    sale = ledger.transactions()[0]
-    assert (sale["kind"], sale["reason"]) == ("SELL", "OPPORTUNITY-SWAP")
-    assert ledger.holding("tok1") is None
-
-
-def test_portfolio_cull_sale_is_recorded(tmp_path):
+def test_opportunity_swap_sale_is_recorded(tmp_path):
     pm, executor, ledger, db = _portfolio(tmp_path, [_held(current=0.50)])
     ledger.record_entry(token_id="tok1", condition_id="cond1", side="YES", shares=10.0,
                         price=0.40, venue="paper", strategy="crypto",
-                        post_prob=0.50)  # live_ev ~ 0 at 0.50: weak
+                        post_prob=0.50)  # hold EV ~ 0.02 at a 0.50 bid: weak
     executor.sell_position.return_value = SOLD_ALL
 
-    pm.optimize_for_candidate(new_candidate_ev=1.0, log_func=lambda *a: None)
+    pm.free_up_capital(1_000.0, 1.0, lambda *a: None)
 
     sale = ledger.transactions()[0]
-    assert (sale["kind"], sale["reason"]) == ("SELL", "PORTFOLIO-CULL")
+    assert (sale["kind"], sale["reason"]) == ("SELL", "OPPORTUNITY-SWAP")
     assert ledger.holding("tok1") is None
 
 

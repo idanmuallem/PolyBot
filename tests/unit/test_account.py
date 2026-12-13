@@ -156,7 +156,7 @@ def test_bridge_cash_is_the_venue_cash_after_every_refresh(ledger):
     account.refresh()
 
     venue.buy(BTC, "YES", 10.0)
-    account.record_fill("crypto", 10.0)
+    account.record_fill(10.0)
     assert bridge.current_balance == pytest.approx(100.0)   # budget bookkeeping never touches cash
 
     account.refresh()
