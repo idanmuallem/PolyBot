@@ -37,6 +37,8 @@
       "PowerShell(git add*)"
     ],
     "deny": [
+      "Read(.env)",
+      "Read(.env.*)",
       "Read(*.pem)",
       "Read(*.key)",
       "Read(PolyBot_New_Key)",
@@ -90,6 +92,19 @@
       "PowerShell(gh issue delete *)",
       "PowerShell(aws *)",
       "PowerShell(ssh *)"
+    ]
+  },
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python .claude/hooks/on_stop.py",
+            "timeout": 300
+          }
+        ]
+      }
     ]
   }
 }
