@@ -94,21 +94,6 @@
     ]
   },
   "hooks": {
-    "SessionStart": [
-      {
-        "matcher": "startup|resume",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python",
-            "args": [
-              "${CLAUDE_PROJECT_DIR}/.claude/hooks/install_deps.py"
-            ],
-            "timeout": 600
-          }
-        ]
-      }
-    ],
     "Stop": [
       {
         "hooks": [
