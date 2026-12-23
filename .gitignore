@@ -1,4 +1,4 @@
-﻿.env
+.env
 trades.db
 paper_trading/
 __pycache__/
@@ -13,5 +13,8 @@ PolyBot_New_Key.pub
 .pytest_cache/
 
 .agents/
-.claude/
+.claude/*
+!.claude/settings.json
+!.claude/hooks/ 
+.env.*
 skills-lock.json
