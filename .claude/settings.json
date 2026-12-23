@@ -14,7 +14,6 @@
       "Bash(git show*)",
       "Bash(git fetch*)",
       "Bash(git pull*)",
-      "Bash(git branch*)",
       "Bash(git add*)",
       "Bash(gh pr view*)",
       "Bash(gh pr list*)",
@@ -33,7 +32,6 @@
       "PowerShell(git show*)",
       "PowerShell(git fetch*)",
       "PowerShell(git pull*)",
-      "PowerShell(git branch*)",
       "PowerShell(git add*)"
     ],
     "deny": [
@@ -45,6 +43,7 @@
       "Edit(.env)",
       "Edit(.env.*)",
       "Edit(/.claude/settings*.json)",
+      "Edit(/.claude/hooks/**)",
       "Bash(cat *.env*)",
       "Bash(type *.env*)",
       "PowerShell(Get-Content *.env*)",
@@ -95,12 +94,30 @@
     ]
   },
   "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/install_deps.py"
+            ],
+            "timeout": 600
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "python .claude/hooks/on_stop.py",
+            "command": "python",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/on_stop.py"
+            ],
             "timeout": 300
           }
         ]

@@ -16,5 +16,8 @@ PolyBot_New_Key.pub
 .claude/*
 !.claude/settings.json
 !.claude/hooks/ 
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/verify/
 .env.*
 skills-lock.json
