@@ -8,7 +8,7 @@ PolyBot is an autonomous quantitative trading bot for Polymarket crypto markets,
 
 - Trading mode is the single env var `TRADING_MODE=dry_run|live_run` (`core/trading_config.py`). Keep it one enum; boolean flag pairs stay out.
 - The EC2 dry-run is STOPPED (AWS budget). The bot and its deploy pipeline stay off until I say otherwise. Never trigger deploys, touch AWS resources, or modify the EC2 `.env`. On `main` the pipeline never starts a stopped instance (`config/ci/check_ec2_running.sh`): a runtime push skips Staging and everything after it.
-- Staging exists on `main` (not on older branches): a second container on the same instance, always Dry run, no wallet key, history wiped every deploy (`DEPLOYMENT_ENV=staging`, `config/ci/deploy_staging.sh`).
+- Staging: a second container on the same instance, always Dry run, no wallet key, history wiped every deploy (`DEPLOYMENT_ENV=staging`, `config/ci/deploy_staging.sh`).
 - Only the crypto strategy is active (`PolymarketScannerHunter` defaults to `[CryptoHunter()]`). `EconomyHunter`/`EconomyBrain` (FRED) stay as a minimal, never-instantiated example of adding a topic: a `BasePolymarketHunter` subclass, a `BaseBrain` subclass, one branch in `get_brain_for_asset_type()`.
 
 ## Architecture map
@@ -81,4 +81,4 @@ Uses the five default triage labels (`needs-triage`, `needs-info`, `ready-for-ag
 
 ### Domain docs
 
-Single-context: one root @GLOSSARY.md plus `docs/adr/`. See @docs/agents/domain.md.
+Single-context: one root @GLOSSARY.md; ADRs go in `docs/adr/` once there is one. See @docs/agents/domain.md.
